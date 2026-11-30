@@ -4,6 +4,7 @@ import { promisify } from 'node:util';
 import { homedir } from 'node:os';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
+import { stringify } from 'yaml';
 import { init } from '../src/source/bootstrap.js';
 import { Daemon } from '../src/daemon/daemon.js';
 import { DaemonClient, tryConnect, type Connection, type Launcher } from '../src/daemon/client.js';
@@ -18,6 +19,7 @@ import type { GraphQLSchemaResult } from '../src/graphql/schema.js';
 import type { InstanceSessionState } from '../src/mcp/instance-session.js';
 import { SemanticSearchService } from '../src/semantic/search.js';
 import { daemonSession, hostGraphQL } from './support/graphql-host.js';
+import type { AutomationInspection } from '../src/automation/controller.js';
 
 type GraphQLReply = { result: { data?: any; errors?: Array<{ message: string }> } };
 const execFileAsync = promisify(execFile);
@@ -1021,6 +1023,31 @@ describe.runIf(process.platform === 'darwin')('login job', () => {
 // find it, and `start` reuses it.
 const BUNDLE = join(__dirname, '..', 'dist', 'main.js');
 describe.skipIf(!existsSync(BUNDLE))('daemon (bundle)', () => {
+  it('reports a detached daemon socket bind failure to the launching command', async () => {
+    const home = realpathSync(mkdtempSync('/tmp/aside-bind-'));
+    const preload = join(home, 'deny-bind.cjs');
+    const env = { ...process.env, ASIDE_DAEMON_HOME: home, NODE_OPTIONS: `--require=${preload}` };
+    const paths = daemonPaths(env);
+    writeFileSync(preload, `
+      const { Server } = require('node:net');
+      Server.prototype.listen = function () {
+        queueMicrotask(() => this.emit('error', Object.assign(new Error('permission denied'), { code: 'EPERM' })));
+        return this;
+      };
+    `);
+    try {
+      const result = await execFileAsync(process.execPath, [BUNDLE, 'daemon', 'start'], { env, timeout: 5_000 })
+        .catch(error => error);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(`Cannot bind the aside daemon socket at ${paths.socket} (EPERM).`);
+      expect(result.stderr).toContain('allowlist');
+      expect(result.stderr).toContain(paths.log);
+      expect(isLocked(paths.lifetimeLock)).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it.each([false, true])('reports foreground readiness before exit (replacement: %s)', async replacement => {
     const root = realpathSync(mkdtempSync('/tmp/aside-start-'));
     const home = join(root, 'state');
@@ -1111,6 +1138,46 @@ describe.skipIf(!existsSync(BUNDLE))('daemon (bundle)', () => {
       }
     }
   });
+
+  it.runIf(process.platform === 'darwin')('uses login PATH fallbacks for installation checks and automation subprocesses', async () => {
+    const root = realpathSync(mkdtempSync('/tmp/aside-login-path-'));
+    const state = join(root, 'state'), instance = join(root, 'instance'), bin = join(root, '.local', 'bin');
+    const env = { ...process.env, HOME: root, PATH: '/usr/bin:/bin', ASIDE_DAEMON_HOME: state, ASIDE_JOB_BUILT_AT: '1234' };
+    const paths = daemonPaths(env);
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(state);
+    mkdirSync(instance);
+    writeFileSync(join(bin, 'aside'), '#!/bin/sh\nprintf "aside from local bin\\n"\n', { mode: 0o700 });
+    for (const name of ['claude', 'codex']) writeFileSync(join(bin, name), '#!/bin/sh\nexit 1\n', { mode: 0o700 });
+    writeFileSync(paths.known, JSON.stringify([instance]));
+    writeFileSync(join(instance, 'aside.md'), `---\n${stringify({ id: 'work', automations: {
+      path: { schedule: { at: new Date(Date.now() + 2500).toISOString() }, run: { script: '/bin/sh', args: ['-c', 'aside'] } },
+    } })}---\n`);
+    const child = spawn(process.execPath, [BUNDLE, 'daemon', 'start', '--foreground'], { cwd: root, env, stdio: 'ignore' });
+    let conn: Connection | null = null;
+    try {
+      await until(async () => { conn = await tryConnect(paths); return conn !== null; });
+      const { result } = await conn!.peer.request<GraphQLReply>('graphql', { session: daemonSession(instance), mode: 'query', args: {
+        document: '{ systemInfo { installation { information { name value } checks { code label passed } } } }',
+      } });
+      expect(result.errors).toBeUndefined();
+      const { information, checks } = result.data.systemInfo.installation;
+      expect(information).toContainEqual({ name: 'aside on daemon PATH', value: join(bin, 'aside') });
+      expect(checks).toContainEqual({ code: 'cli_aside_on_path', label: 'aside on daemon PATH', passed: true });
+      await until(async () => (await conn!.peer.request<AutomationInspection>('automation.status')).runs.some(run => run.finished));
+      const [run] = (await conn!.peer.request<AutomationInspection>('automation.status')).runs;
+      expect(run.status).toBe('succeeded');
+      expect(readFileSync(join(run.directory, 'stdout.log'), 'utf8')).toBe('aside from local bin\n');
+    } finally {
+      conn?.peer.close();
+      child.kill('SIGTERM');
+      try { await until(() => child.exitCode !== null || child.signalCode !== null); }
+      finally {
+        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+        rmSync(root, { recursive: true, force: true });
+      }
+    }
+  }, 15_000);
 
   it('starts and reconnects at a relative daemon home without relocating twice', () => {
     const root = realpathSync(mkdtempSync('/tmp/aside-home-'));

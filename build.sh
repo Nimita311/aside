@@ -25,10 +25,16 @@ echo "==> link aside CLI"
 
 echo "done"
 
+printf '%s\n' '' \
+	'For optional semantic search, start Ollama 0.40 or newer and install the embedding model if needed.'
 if ! command -v ollama >/dev/null 2>&1; then
+	printf '%s\n' '  For a local Ollama installation, see https://ollama.com'
+fi
+printf '%s\n' '  Run this on the machine hosting the configured Ollama service.'
+printf '  ollama pull %q\n' "${ASIDE_EMBEDDING_MODEL:-qwen3-embedding:0.6b}"
+
+if [[ "$(uname -s)" == Darwin ]]; then
 	printf '%s\n' '' \
-		'Optional semantic search requires Ollama 0.40 or newer running locally.' \
-		'Install Ollama: https://ollama.com' \
-		'Then start Ollama and download the embedding model:' \
-		'  ollama pull qwen3-embedding:0.6b'
+		'For optional Calendar sync, request access and respond to the macOS prompt.' \
+		"  aside graphql mutate --document 'mutation { requestCalendarAccess { authorization error } }'"
 fi

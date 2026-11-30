@@ -107,7 +107,8 @@ describe('exact-byte source freshness reuse', () => {
   });
 
   it('requires owner reconciliation before recurrence writes after adopting an external manifest identity', () => {
-    const readHistory = vi.spyOn(history, 'readRecurrenceHistory').mockImplementation(() => new Map());
+    const readHistory = vi.spyOn(history, 'readRecurrenceHistoryState')
+      .mockImplementation(() => ({schedules: new Map(), pendingDeletions: new Map()}));
     const f = fixture(), store = f.store!, previousHistoryFile = (store as any).recurrenceHistoryFile;
     writeFileSync(join(f.root, 'aside.md'), '---\nid: new-identity\nname: Freshness\n---\n');
 

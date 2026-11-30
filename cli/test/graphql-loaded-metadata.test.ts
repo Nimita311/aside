@@ -56,6 +56,24 @@ const expected = (path: string, name: string, variant = 'loaded') => ({
 });
 
 describe('passive metadata for lifecycle-owned instances', () => {
+  it('publishes edited instance metadata while preserving the selected directory and ID', async () => {
+    const f = fixture(), path = f.write('selected');
+    const {session} = f.session([path], path);
+    const before = expected(path, 'selected');
+    const result = await f.host.graphql(session, 'mutation', {document: `mutation {
+      rename: updateInstance(input: {name: "  Résumé: projects  "}) {error instance {${fields}}}
+      summarize: updateInstance(input: {description: "  Active research projects.  "}) {error instance {${fields}}}
+    }`});
+
+    const renamed = {...before, name: 'Résumé: projects'};
+    const updated = {...renamed, description: 'Active research projects.'};
+    expect(result.errors).toBeUndefined();
+    expect(result.data).toEqual({rename: {error: null, instance: renamed}, summarize: {error: null, instance: updated}});
+    const readback = await f.host.graphql(session, 'query', {document: `{activeInstance {${fields}} instances {${fields}}}`});
+    expect(readback.data).toEqual({activeInstance: updated, instances: [updated]});
+    expect(instanceFiles.readManifest(path)).toMatchObject({id: before.id, name: updated.name, description: updated.description});
+  });
+
   it('uses loaded metadata throughout active and catalogue inspections while disk is ahead', async () => {
     const f = fixture(), active = f.write('active'), other = f.write('other');
     const loaded = [f.host.load(active).store, f.host.load(other).store];

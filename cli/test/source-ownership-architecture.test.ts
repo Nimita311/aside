@@ -60,6 +60,7 @@ describe('feature source ownership architecture', () => {
     ['core/worktree', 'withPrimaryInstances'], ['core/worktree', 'withoutInstanceFamilies'],
     ['daemon/host', 'instanceKey'],
     ['source/recurrence-history', 'recurrenceHistoryPath'], ['source/recurrence-history', 'readRecurrenceHistory'],
+    ['source/recurrence-history', 'readRecurrenceHistoryState'],
     ['source/recurrence-history', 'writeRecurrenceHistory'], ['daemon/instance-operations', 'bootstrapInstanceSource'],
     ['daemon/instance-operations', 'createInstanceSource'],
     ['source/serialize-existing-record', 'serializeExistingRecord'],

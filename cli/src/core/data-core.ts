@@ -312,6 +312,17 @@ export class DataCore {
     this.relationsCache = null;
     this.filterWeeksCache.clear();
   }
+
+  replaceEntryContents(week: string, replacements: ReadonlyMap<string, string>): void {
+    const entries = this.weeklyCache.get(week);
+    if (!entries) throw new Error(`Weekly entries for ${week} are unavailable.`);
+    this.cacheWeek(week, entries.map(entry => {
+      const content = replacements.get(entry.meta.created);
+      return content === undefined ? entry : {...entry, content};
+    }));
+    this.relationsCache = null;
+    this.filterWeeksCache.clear();
+  }
   deriveRelations(sources: readonly ArtifactSource[], availableAttachments?: ReadonlySet<string>): Relations {
     this.relationsCache = buildRelations(this.getRecords(), sources, availableAttachments);
     this.filterWeeksCache.clear();

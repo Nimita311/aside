@@ -10,13 +10,15 @@ import { FileLock, isLocked } from './filelock.js';
 import { Peer, RpcDisconnected, RpcFailure, ERR_SHUTTING_DOWN } from './jsonrpc.js';
 import { loadJob, readJob, startJob, writeJob } from './launchd.js';
 import { ownHello, type HelloResult } from './protocol.js';
+import { DaemonSocketError } from './socket-error.js';
+import { errorMessage } from '../core/error.js';
 
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // How a client launches a daemon when none answers. The default spawns this
-// same bundle; tests inject their own.
-export type Launcher = (paths: DaemonPaths) => Promise<void>;
+// same bundle; a detached child can report a startup error after spawn.
+export type Launcher = (paths: DaemonPaths, reportStartupError: (message: string) => void) => Promise<void>;
 
 // This install: the node binary and the bundle the process is running. Node
 // is named by its PATH entry when that is the running binary, since a package
@@ -40,7 +42,7 @@ export function ownProgram(): { node: string; script: string } {
 
 // Launch the daemon detached from this process's host, so it outlives the
 // client. While the login job is installed launchd is the one launcher.
-const spawnDaemon: Launcher = async paths => {
+const spawnDaemon: Launcher = async (paths, reportStartupError) => {
   if (readJob(paths)) {
     await startJob(paths);
     return;
@@ -52,8 +54,15 @@ const spawnDaemon: Launcher = async paths => {
     const env = { ...process.env };
     if (paths.homeOverride) env.ASIDE_DAEMON_HOME = paths.homeOverride;
     else delete env.ASIDE_DAEMON_HOME;
-    const child = spawn(node, args, { detached: true, cwd: paths.state, env, stdio: ['ignore', log, log] });
-    child.on('error', () => {}); // a failed spawn surfaces as "did not start"
+    const child = spawn(node, args, { detached: true, cwd: paths.state, env, stdio: ['ignore', log, log, 'ipc'] });
+    child.once('message', message => {
+      if (typeof message === 'string') reportStartupError(message);
+    });
+    await new Promise<void>((done, fail) => {
+      child.once('spawn', done);
+      child.once('error', fail);
+    });
+    child.channel?.unref();
     child.unref();
   } finally {
     closeSync(log);
@@ -73,24 +82,28 @@ export interface Connection {
 
 // Connect and handshake; null when nothing answers.
 export async function tryConnect(paths: DaemonPaths): Promise<Connection | null> {
-  const socket = await new Promise<net.Socket | null>((done) => {
+  const result = await probeDaemon(paths);
+  return result instanceof DaemonSocketError ? null : result;
+}
+
+async function probeDaemon(paths: DaemonPaths): Promise<Connection | DaemonSocketError> {
+  const socket = await new Promise<net.Socket | DaemonSocketError>((done) => {
     const s = net.connect(paths.socket);
     s.once('connect', () => done(s));
-    s.once('error', () => done(null));
+    s.once('error', error => done(new DaemonSocketError('connect to', paths.socket, error)));
   });
-  if (!socket) return null;
+  if (socket instanceof DaemonSocketError) return socket;
   const peer = new Peer(socket);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    // A daemon that accepts but never answers is treated as not there.
     const hello = await Promise.race([
       peer.request<HelloResult>('hello', ownHello()),
       new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error('hello timed out')), DAEMON_HANDSHAKE_TIMEOUT_MS); }),
     ]);
     return { peer, hello };
-  } catch {
+  } catch (error) {
     peer.close();
-    return null;
+    return new DaemonSocketError('complete the handshake on', paths.socket, error);
   } finally {
     clearTimeout(timer);
   }
@@ -219,9 +232,9 @@ export class DaemonClient {
   // Locate, handshake, start.
   private async connect(): Promise<Connection> {
     ensureDirs(this.paths);
-    const found = this.initialConnection ?? await tryConnect(this.paths);
+    const found = this.initialConnection ?? await this.probe();
     this.initialConnection = undefined;
-    if (found) return this.settle(found);
+    if (!(found instanceof DaemonSocketError)) return this.settle(found);
     if (!this.startIfMissing) throw new Error('No running aside daemon is available. Run `aside daemon status`.');
 
     const lock = new FileLock(this.paths.startLock);
@@ -229,8 +242,8 @@ export class DaemonClient {
       throw new Error('Cannot start the aside daemon: another process holds the start lock.');
     }
     try {
-      const again = await tryConnect(this.paths);
-      if (again) return await this.settle(again, lock);
+      const again = await this.probe();
+      if (!(again instanceof DaemonSocketError)) return await this.settle(again, lock);
       await this.refreshJob();
       return await this.launch();
     } finally {
@@ -238,24 +251,40 @@ export class DaemonClient {
     }
   }
 
+  private async probe(): Promise<Connection | DaemonSocketError> {
+    const result = await probeDaemon(this.paths);
+    if (result instanceof DaemonSocketError && (result.code === 'EPERM' || result.code === 'EACCES')) throw result;
+    return result;
+  }
+
   // Launch a daemon and wait for it to answer. A launch can lose to a daemon
   // still exiting, so it is repeated until one answers or time runs out.
   private async launch(previousPid?: number): Promise<Connection> {
     const deadline = Date.now() + DAEMON_START_TIMEOUT_MS;
     let launched = 0;
+    let startupError: string | undefined;
+    let socketError: DaemonSocketError | undefined;
     while (Date.now() < deadline) {
       if (Date.now() - launched >= DAEMON_RELAUNCH_INTERVAL_MS) {
         launched = Date.now();
-        await this.launcher(this.paths);
+        try {
+          await this.launcher(this.paths, message => { startupError = message; });
+        } catch (error) {
+          if (error instanceof DaemonSocketError) throw error;
+          throw new Error(`Cannot launch the aside daemon: ${errorMessage(error)}`, { cause: error });
+        }
       }
-      const conn = await tryConnect(this.paths);
-      if (conn) return {
+      const conn = await this.probe();
+      if (!(conn instanceof DaemonSocketError)) return {
         ...this.accept(conn),
         startup: previousPid === undefined ? { action: 'started' } : { action: 'replaced', previousPid },
       };
+      if (startupError !== undefined) break;
+      socketError = conn;
       await sleep(DAEMON_POLL_INTERVAL_MS);
     }
-    throw new Error(`The aside daemon did not start. See its log: ${this.paths.log}`);
+    const failure = startupError ?? ['Timed out waiting for the aside daemon after launch.', socketError?.message].filter(Boolean).join(' ');
+    throw new Error(`${failure} See the daemon log at ${this.paths.log}`);
   }
 
   // Apply the version rules to a daemon that answered. `held` is the start
@@ -269,13 +298,13 @@ export class DaemonClient {
     if (!held && !(await lock.acquireWait(DAEMON_START_TIMEOUT_MS + DAEMON_SHUTDOWN_TIMEOUT_MS))) return this.accept(conn);
     try {
       conn.peer.close();
-      const current = await tryConnect(this.paths);
-      if (!current) return await this.launch();
+      const current = await this.probe();
+      if (current instanceof DaemonSocketError) return await this.launch();
       if (mine.build.builtAt <= current.hello.build.builtAt) return this.accept(current);
       const { exited } = await shutdownDaemon(this.paths, current);
       if (!exited) {
-        const still = await tryConnect(this.paths);
-        if (!still) throw new Error('The aside daemon is not responding. Run `aside daemon stop`, then retry.');
+        const still = await this.probe();
+        if (still instanceof DaemonSocketError) throw new Error(`${still.message} Run \`aside daemon stop\`, then retry.`);
         return this.accept(still);
       }
       await this.refreshJob();
@@ -301,7 +330,7 @@ export class DaemonClient {
     if (!job) return;
     if (job.builtAt >= mine.build.builtAt && existsSync(job.program[1] ?? '')) return;
     const { node, script } = ownProgram();
-    writeJob(this.paths, node, script, mine.build.builtAt);
+    writeJob(this.paths, node, script, mine.build.builtAt, job.environmentPath);
     await loadJob(this.paths);
   }
 }

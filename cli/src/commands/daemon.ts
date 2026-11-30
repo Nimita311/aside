@@ -10,8 +10,9 @@ import { Daemon, collectKnownFile } from '../daemon/daemon.js';
 import { DaemonClient, ownProgram, shutdownDaemon, tryConnect, type DaemonStartup } from '../daemon/client.js';
 import { daemonPaths, ensureDirs, type DaemonPaths } from '../daemon/paths.js';
 import { FileLock, isLocked } from '../daemon/filelock.js';
-import { loadJob, readJob, removeJob, writeJob } from '../daemon/launchd.js';
+import { loadJob, loginJobPath, readJob, removeJob, writeJob } from '../daemon/launchd.js';
 import { ownHello, type Status, type StopResult } from '../daemon/protocol.js';
+import { errorMessage } from '../core/error.js';
 
 function reportStart(options: ParsedCommand, status: Status, startup: DaemonStartup): void {
   const outcome = startup.action === 'started' ? `Started new daemon (pid ${status.pid}).`
@@ -23,7 +24,7 @@ function reportStart(options: ParsedCommand, status: Status, startup: DaemonStar
 
 // Run the daemon in this process until it exits. Returns false at once when
 // another daemon holds the lifetime lock; otherwise never returns.
-async function serveHere(paths: DaemonPaths, onStarted?: () => Promise<void>): Promise<false> {
+async function serveHere(paths: DaemonPaths, onStarted?: () => void | Promise<void>): Promise<false> {
   // The shared process outlives the launching workspace, which may be removed.
   ensureDirs(paths);
   // Later diagnostics resolve paths again from the daemon's environment.
@@ -50,7 +51,15 @@ async function serveHere(paths: DaemonPaths, onStarted?: () => Promise<void>): P
 // The daemon process itself, as clients spawn it. Exits quietly when another
 // daemon already holds the lifetime lock.
 async function run(): Promise<void> {
-  await serveHere(daemonPaths());
+  const disconnect = () => { if (process.connected) process.disconnect?.(); };
+  try {
+    await serveHere(daemonPaths(), disconnect);
+  } catch (error) {
+    if (process.connected) process.send?.(errorMessage(error), () => {});
+    throw error;
+  } finally {
+    disconnect();
+  }
 }
 
 async function start(options: ParsedCommand): Promise<void> {
@@ -58,6 +67,9 @@ async function start(options: ParsedCommand): Promise<void> {
   // In the foreground this command is the daemon — unless another process
   // already is, in which case that daemon is reused below.
   if (options.has('--foreground')) {
+    if (process.platform === 'darwin' && /^\d+$/.test(process.env.ASIDE_JOB_BUILT_AT ?? '')) {
+      process.env.PATH = loginJobPath(process.env.PATH);
+    }
     const reportReady = (startup: DaemonStartup) => async () => {
       const running = await tryConnect(paths);
       if (!running) throw new Error(`The aside daemon is not responding. See its log: ${paths.log}`);
@@ -93,7 +105,7 @@ async function install(options: ParsedCommand): Promise<void> {
   if (!(await lock.acquireWait(DAEMON_COMMAND_LOCK_TIMEOUT_MS))) throw new Error('Cannot install the login job: another process holds the start lock.');
   try {
     const { node, script } = ownProgram();
-    writeJob(paths, node, script, ownHello().build.builtAt);
+    writeJob(paths, node, script, ownHello().build.builtAt, loginJobPath(process.env.PATH));
     // Restart the daemon under the job, so launchd supervises it from now on.
     const running = await tryConnect(paths);
     if (running) {

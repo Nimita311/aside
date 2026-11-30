@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { parse as parseYaml } from 'yaml';
-import { yamlQuote } from '../src/core/yaml.js';
+import { stringifyYaml, yamlQuote } from '../src/core/yaml.js';
 import { serializeAction, serializeProject } from '../src/source/serialize.js';
 
 function frontMatter(fileContent: string): any {
@@ -27,6 +27,16 @@ describe('yamlQuote', () => {
   it('round-trips arbitrary scalars as mapping values', () => {
     for (const v of ['plain text', ' leading space', 'trailing space ', 'a\nb', 'he said "hi"', '#comment-like', '[not, a, list]', '2026-05-05T14:30']) {
       expect(parseYaml(`k: ${yamlQuote(v)}`).k).toBe(v);
+    }
+  });
+
+  it('escapes controls and unpaired surrogates in YAML strings and flow lists', () => {
+    const values = ['a\0b', 'a\tb', 'a\u0080b', 'a\u2028b', 'a\ud800b', 'report, draft.pdf'];
+    for (const value of values) {
+      const output = 'items: [' + yamlQuote(value, {flow: true}) + ']\n';
+      expect(output).toBe(stringifyYaml({items: [value]}, ['items']));
+      expect(output).not.toMatch(/[\u007f-\u009f\u2028\u2029\ud800-\udfff]/u);
+      expect(parseYaml(output).items).toEqual([value]);
     }
   });
 });

@@ -100,6 +100,7 @@ export function eventTitlePrefixes(config: InstanceConfig | undefined): { active
 
 export interface WebappConfig {
   sidebar?: WebappSidebarSection[];
+  allowedLinkSchemes?: readonly string[];
 }
 
 export interface WebappSidebarSection {

@@ -14,11 +14,11 @@ describe('index description edits', () => {
   });
   afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
 
-  it('keeps canonical block prepending unchanged', () => {
+  it('prepends a canonical block row', () => {
     const existing = '- id: old\n  description: Keep\n';
     writeFileSync(file, existing);
     prependIndex(file, '2026-05-05T09:00', 'New: ready', dir);
-    expect(readFileSync(file, 'utf8')).toBe('- id: "2026-05-05T09:00"\n  description: "New: ready"\n' + existing);
+    expect(readFileSync(file, 'utf8')).toBe('- id: 2026-05-05T09:00\n  description: "New: ready"\n' + existing);
   });
 
   it.each([
@@ -61,6 +61,20 @@ describe('index description edits', () => {
     writeFileSync(file, '%YAML 1.1\n---\n- id: target\n  description: Old\n');
     expect(updateIndexDescription(file, 'target', 'yes', dir)).toBe(true);
     expect(parseIndex(readFileSync(file, 'utf8')).value[0].description).toBe('yes');
+  });
+
+  it('writes identical flow values when adding or updating an index row', () => {
+    const extension = '[{id: old, description: Keep, custom: {note: "a, b"}}]\n';
+    const id = '2026-05-05T09:00';
+    const description = 'report, draft: #1\t';
+    writeFileSync(file, extension);
+    prependIndex(file, id, description, dir);
+    const canonical = readFileSync(file, 'utf8');
+    expect(canonical.endsWith(extension.slice(1))).toBe(true);
+    expect(parseIndex(canonical).value).toEqual([{id, description}, {id: 'old', description: 'Keep'}]);
+    expect(updateIndexDescription(file, id, 'Alternate', dir)).toBe(true);
+    expect(updateIndexDescription(file, id, description, dir)).toBe(true);
+    expect(readFileSync(file, 'utf8')).toBe(canonical);
   });
 
   it('preserves indentation, comments, quote style, and other items', () => {

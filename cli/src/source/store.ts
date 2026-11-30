@@ -1,13 +1,13 @@
 import { ATTACHMENT_POLL_INTERVAL_MS } from '../core/system-config.js';
-import { existsSync, lstatSync, mkdirSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, unlinkSync } from 'node:fs';
 import {isDeepStrictEqual} from 'node:util';
 import type { Stats } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { watch as chokidarWatch } from 'chokidar';
-import { InstanceReadCache, readInstanceData, type InstanceFile } from '../core/reader.js';
-import { assertManagedPath, readManagedText, isManagedInstancePath } from '../core/managed-path.js';
-import { artifactAttachmentPath, collectArtifactReferenceSources, listArtifactAttachments, parseArtifactHandle } from '../core/artifact.js';
-import { isMap, parseDocument, stringify } from 'yaml';
+import { InstanceReadCache, readInstanceData, readInstanceIndexes, type InstanceFile } from '../core/reader.js';
+import { assertManagedPath, readManagedText, isManagedInstancePath, type ManagedReadOptions } from '../core/managed-path.js';
+import { artifactAttachmentPath, artifactHandle, collectArtifactReferenceSources, listArtifactAttachments, parseArtifactHandle } from '../core/artifact.js';
+import { isMap, parseDocument } from 'yaml';
 import { parseProjectFile, parseActionFile, parseArtifactFile, parseWeeklyFile, parseInstanceRecord } from '../core/parser.js';
 import type { ArtifactReferenceSource } from '../core/artifact.js';
 import { artifactReferenceSources, type Relations } from '../core/record-model.js';
@@ -22,7 +22,7 @@ import {type ExecutionContextSnapshot} from '../core/execution-context.js';
 import { assertRecurrence, assertRecurrenceUpdate, assertOccurrence, occurrenceKey, recurrenceIssues, type RecurrenceSchedule } from '../core/recurrence.js';
 import type { CoreRecords, DataSnapshot } from '../core/data-snapshot.js';
 import { MANIFEST_FILE, readInstanceRecordResult, readManifestResult, emptyManifest } from '../core/instance.js';
-import { serializeProject, serializeAction, serializeArtifact } from './serialize.js';
+import { serializeProject, serializeAction, serializeArtifact, serializeAttachments } from './serialize.js';
 import {prepareArtifactSource, type ArtifactSourceOptions} from './artifact-source.js';
 import type { RelatedProjectEdits } from '../core/link-edits.js';
 import type { AutomationEdits } from '../core/automation-edits.js';
@@ -31,7 +31,7 @@ import { assertScheduling } from '../core/scheduling.js';
 import {prependIndex, updateIndexDescription} from './index-file.js';
 import {oneLineDescription} from '../core/description.js';
 import {writeFileCrashSafe} from '../storage/atomic-file.js';
-import { readRecurrenceHistory, recurrenceHistoryPath, writeRecurrenceHistory } from './recurrence-history.js';
+import { readRecurrenceHistoryState, recurrenceHistoryPath, writeRecurrenceHistory, type RecurrenceHistoryState } from './recurrence-history.js';
 import { persistMutationWrite, recordMutationChange, recordMutationFailure, type MutationChange } from './mutation-result.js';
 import type {
   Entry,
@@ -50,6 +50,9 @@ import type {
   InstanceRecord,
 } from '../core/types.js';
 import { errorMessage } from '../core/error.js';
+import {weekFileId} from '../core/record-reference.js';
+import {renderMarkdownBodyEdits, type MarkdownBodyEdit, type MarkdownBodyPatch, type MarkdownBodyTarget} from './bulk-markdown.js';
+import {removeIndexRows, removeWeeklyEntry} from './record-deletion.js';
 
 // Which entity's year index a synchronous update targets.
 export type { IndexKind } from '../core/types.js';
@@ -91,6 +94,13 @@ function attachmentChanged(current: Stats | undefined, previous: Stats | undefin
   return current.mtimeMs !== previous.mtimeMs || current.ctimeMs !== previous.ctimeMs || current.size !== previous.size || current.ino !== previous.ino || current.nlink !== previous.nlink;
 }
 
+function observeArtifactAttachments(dataDir: string, id: string, frontMatter: ArtifactFrontMatter): string[] {
+  const attachments = listArtifactAttachments(dataDir, id);
+  if (attachments.length) frontMatter.attachments = attachments;
+  else delete frontMatter.attachments;
+  return attachments;
+}
+
 // Attachment-only reconciliation edits the YAML document instead of serializing
 // the parsed record, preserving custom keys, comments, and the exact body bytes.
 interface AttachmentMetadata {content: string; values?: Map<unknown, unknown>}
@@ -98,9 +108,7 @@ function reconcileArtifactAttachments(dataDir: string, id: string, artifact: Art
   let original: string;
   try { original = readManagedText(dataDir, file); }
   catch (error) { cache.delete(file); throw error; }
-  const attachments = listArtifactAttachments(dataDir, id);
-  if (attachments.length) artifact.frontMatter.attachments = attachments;
-  else delete artifact.frontMatter.attachments;
+  const attachments = observeArtifactAttachments(dataDir, id, artifact.frontMatter);
   const match = original.match(RECORD_FRONT_MATTER);
   if (!match) { cache.delete(file); return false; }
   const metadata = (match[2] ?? '').replace(/\r(?=\n|$)/g, '');
@@ -115,7 +123,7 @@ function reconcileArtifactAttachments(dataDir: string, id: string, artifact: Art
   if (!values) return false;
   if (attachments.length ? JSON.stringify(values.get('attachments')) === JSON.stringify(attachments) : !values.has('attachments')) return false;
   const newline = match[1].endsWith('\r\n') ? '\r\n' : '\n';
-  const yaml = mergeMetadata(metadata, stringify(attachments.length ? { attachments } : {}), ['attachments'], file).replace(/\n/g, newline);
+  const yaml = mergeMetadata(metadata, serializeAttachments(attachments), ['attachments'], file).replace(/\n/g, newline);
   persistMutationWrite(owner, {kind: 'artifact', id, effect: 'UPDATED', path: file, fields: ['attachments']},
     () => writeFileCrashSafe(file, `${match[1]}${yaml}${newline}${match[3]}${match[4] ?? ''}`, dataDir));
   return true;
@@ -296,18 +304,29 @@ export class Store {
   private watcher: ReturnType<typeof chokidarWatch> | null = null;
   private onSourceInvalidated?: () => void;
   private recurrenceHistory = new Map<string, RecurrenceSchedule[]>();
+  private pendingRecurrenceDeletions = new Map<string, string>();
   private recurrenceHistoryFile: string | undefined;
   private recurrenceHistoryError: string | undefined;
 
-  constructor(dataDir: string) {
+  constructor(dataDir: string, {reconcile = true, strictUtf8 = false}: ManagedReadOptions & {reconcile?: boolean} = {}) {
     this.dataDir = resolve(dataDir);
-    this.rebuild();
+    if (reconcile) this.publishObservedSource(true, {strictUtf8});
+    else this.rebuildSource(false, {strictUtf8});
   }
 
   // Load into fresh structures first and only swap them in on success, so a
   // throw mid-load (e.g. under the watcher) keeps the previous state intact.
   rebuild(): void {
-    try { this.rebuildSource(); }
+    this.publishObservedSource(true);
+  }
+
+  /** Observe authored source for a synchronous deletion guard without writing. */
+  refreshDeletionSnapshot(): void {
+    this.publishObservedSource(false, {strictUtf8: true});
+  }
+
+  private publishObservedSource(reconcile: boolean, options?: ManagedReadOptions): void {
+    try { this.rebuildSource(reconcile, options); }
     catch (error) {
       // A durable write may already exist even though loading its new state
       // failed. Publish unavailability before the caller can reuse an old hash.
@@ -316,19 +335,38 @@ export class Store {
     }
   }
 
-  private rebuildSource(): void {
-    const loaded = this.load();
+  private rebuildSource(reconcile: boolean, options?: ManagedReadOptions): void {
+    const loaded = this.load(reconcile, options);
     this.referenceRoots = readReferenceRoots(this.dataDir);
     this.executionContext = readExecutionContextSnapshot(this.dataDir);
     const historyFile = recurrenceHistoryPath(this.dataDir, loaded.instance.manifest.id ?? '');
     if (historyFile !== this.recurrenceHistoryFile || this.recurrenceHistoryError) {
-      if (historyFile !== this.recurrenceHistoryFile) this.recurrenceHistory = new Map();
+      if (historyFile !== this.recurrenceHistoryFile) {
+        this.recurrenceHistory = new Map();
+        this.pendingRecurrenceDeletions = new Map();
+      }
       this.recurrenceHistoryFile = historyFile;
-      try { this.recurrenceHistory = readRecurrenceHistory(historyFile); this.recurrenceHistoryError = undefined; }
+      try {
+        const state = readRecurrenceHistoryState(historyFile);
+        this.recurrenceHistory = state.schedules;
+        this.pendingRecurrenceDeletions = state.pendingDeletions;
+        this.recurrenceHistoryError = undefined;
+      }
       catch (error) { this.recurrenceHistoryError = `Cannot read accepted recurrence history: ${(error as Error).message}`; }
     }
     const accepted = new Map(this.recurrenceHistory);
     const referencedTemplates = new Set([...loaded.actions.values()].flatMap(action => action.frontMatter.occurrence ? [action.frontMatter.occurrence.template] : []));
+    const pending = new Map(this.pendingRecurrenceDeletions);
+    const completed = new Set<string>();
+    for (const [id, file] of pending) {
+      // Cancellation never discards the baseline of a surviving record.
+      if (loaded.actions.has(id)) pending.delete(id);
+      else if (!referencedTemplates.has(id) && this.recurrenceActionIsAbsent(file)) {
+        accepted.delete(id);
+        pending.delete(id);
+        completed.add(id);
+      }
+    }
     const coveredOriginals = new Map<string, Set<string>>();
     for (const action of loaded.actions.values()) if (action.frontMatter.occurrence) {
       const occurrence = action.frontMatter.occurrence;
@@ -352,12 +390,19 @@ export class Store {
       }
       catch (error) { loaded.issues.push({ severity: 'error', code: 'recurrence_history_changed', message: (error as Error).message, file: loaded.files.actions.get(id), field: 'recurrence' }); }
     }
-    for (const id of this.recurrenceHistory.keys()) if (!loaded.actions.has(id)) loaded.issues.push({ severity: 'error', code: 'invalid_recurrence_relationship', message: `${id}: Recurrence template is missing; retain the template and end its final rule.`, file: this.files.actions.get(id), field: 'recurrence' });
-    if (!this.recurrenceHistoryError && JSON.stringify([...accepted]) !== JSON.stringify([...this.recurrenceHistory])) {
-      try { writeRecurrenceHistory(historyFile, accepted); this.recurrenceHistory = accepted; }
+    for (const id of this.recurrenceHistory.keys()) if (!loaded.actions.has(id) && !completed.has(id)) loaded.issues.push({ severity: 'error', code: 'invalid_recurrence_relationship', message: `${id}: Recurrence template is missing; retain the template and end its final rule.`, file: this.files.actions.get(id), field: 'recurrence' });
+    if (reconcile && !this.recurrenceHistoryError &&
+      (pending.size !== this.pendingRecurrenceDeletions.size || JSON.stringify([...accepted]) !== JSON.stringify([...this.recurrenceHistory]))) {
+      try {
+        writeRecurrenceHistory(historyFile, accepted, pending);
+        this.recurrenceHistory = accepted;
+        this.pendingRecurrenceDeletions = pending;
+      }
       catch (error) {
         this.recurrenceHistoryError = `Cannot save accepted recurrence history: ${(error as Error).message}`;
         for (const [id, action] of loaded.actions) if (action.frontMatter.recurrence) loaded.issues.push({ severity: 'error', code: 'recurrence_history_changed', message: this.recurrenceHistoryError, file: loaded.files.actions.get(id), field: 'recurrence' });
+        for (const id of completed) loaded.issues.push({severity: 'error', code: 'recurrence_history_changed',
+          message: this.recurrenceHistoryError, file: this.pendingRecurrenceDeletions.get(id), field: 'recurrence'});
       }
     }
     for (const message of recurrenceIssues(loaded.actions)) loaded.issues.push({ severity: 'error', code: 'invalid_recurrence_relationship', message });
@@ -375,6 +420,12 @@ export class Store {
     for (const [kind, items] of Object.entries(this.indexes)) for (const {id} of items) publishedPaths.push(join(kind, id.slice(0, 4), 'index.yaml'));
     this.sourceMetadata = readSourceMetadata(this.dataDir, publishedPaths);
     this.buildRelationships();
+  }
+
+  private recurrenceActionIsAbsent(relativePath: string): boolean {
+    try {assertManagedPath(this.dataDir, relativePath, 'file');}
+    catch (error) {return (error as NodeJS.ErrnoException).code === 'ENOENT';}
+    return false;
   }
 
   // Raw data access
@@ -505,6 +556,250 @@ export class Store {
   // follows — sees fresh state without waiting for the watcher (which stays, below,
   // only to pick up edits made outside these tools). Each method mirrors the parser
   // (trims body/content, drops empty lists) so memory equals a rebuild from disk.
+
+  /** Check the published selection against disk without running reconciliation.
+   * A newly created file or a changed filter input can add matches to a plan. */
+  assertMarkdownSourceCurrent(): void {
+    this.assertSourceIdentity(this.getManifest().id);
+    const source = readInstanceData(this.dataDir, this.readCache);
+    const changed = () => new Error('Instance source changed since the bulk edit preview. Preview the edit again after source reconciliation.');
+    const {errors, ...groups} = source;
+    const observedIssues = [...errors, ...Object.values(groups).flatMap(files =>
+      files.flatMap(file => file.issues.map(issue => ({...issue, file: file.relPath}))))];
+    if (!sourceHealthPublication(this.dataDir, observedIssues, this.files).corpus.complete) throw changed();
+    const entries = new Map(this.entries.map(entry => [entry.meta.created, entry]));
+    const observed = source.weeks.flatMap(week => week.value.entries.map(entry => [week.relPath, entry] as const));
+    if (observed.length !== entries.size || new Set(observed.map(([, entry]) => entry.meta.created)).size !== observed.length
+      || observed.some(([path, entry]) => this.files.notes.get(entry.meta.created) !== join(this.dataDir, path)
+        || !isDeepStrictEqual(entries.get(entry.meta.created), entry))) throw changed();
+
+    const sameRecords = <T>(kind: IndexKind, files: InstanceFile<T>[], records: ReadonlyMap<string, T>): boolean =>
+      files.length === records.size && new Set(files.map(file => file.id)).size === files.length
+      && files.every(file => this.files[kind].get(file.id) === join(this.dataDir, file.relPath)
+        && isDeepStrictEqual(records.get(file.id), file.value));
+    for (const {id, value} of source.artifacts) observeArtifactAttachments(this.dataDir, id, value.frontMatter);
+    if (!sameRecords('projects', source.projects, this.projects) || !sameRecords('actions', source.actions, this.actions)
+      || !sameRecords('artifacts', source.artifacts, this.artifacts)) throw changed();
+    // GraphQL uses the last index description for each record.
+    const descriptions = (items: IndexItem[]) => new Map(items.map(({id, description}) => [id, description]));
+    for (const [kind, files] of [
+      ['notes', source.noteIndexes], ['projects', source.projectIndexes],
+      ['actions', source.actionIndexes], ['artifacts', source.artifactIndexes],
+    ] as const) {
+      const index = [...files].reverse().flatMap(file => file.value);
+      if (!isDeepStrictEqual(descriptions(this.indexes[kind]), descriptions(index))) throw changed();
+    }
+  }
+
+  private markdownBodyFiles<T extends MarkdownBodyTarget>(targets: readonly T[]): Map<string, T[]> {
+    const files = new Map<string, T[]>();
+    const index = {entry: 'notes', project: 'projects', action: 'actions', artifact: 'artifacts'} as const;
+    const seen = new Set<string>();
+    for (const target of targets) {
+      const key = `${target.kind}/${target.id}`;
+      if (seen.has(key)) throw new Error(`Duplicate Markdown edit target: ${key}.`);
+      seen.add(key);
+      const file = this.files[index[target.kind]].get(target.id);
+      if (!file) throw new Error(`Markdown source is unavailable for ${target.kind} ${target.id}. Preview the edit again.`);
+      const group = files.get(file);
+      if (group) group.push(target);
+      else files.set(file, [target]);
+    }
+    return files;
+  }
+
+  private readMarkdownFile(file: string): string {
+    try { return readManagedText(this.dataDir, file, {strictUtf8: true}); }
+    catch (error) { throw new Error(`Cannot read Markdown source ${file}: ${errorMessage(error)}`, {cause: error}); }
+  }
+
+  previewMarkdownBodyEdits(edits: readonly MarkdownBodyPatch[]): {versions: ReadonlyMap<string, string>; blockers: string[]} {
+    const versions = new Map<string, string>(), blockers: string[] = [];
+    for (const [file, group] of this.markdownBodyFiles(edits)) {
+      try { versions.set(file, renderMarkdownBodyEdits(file, this.readMarkdownFile(file), group).version); }
+      catch (error) {
+        blockers.push(errorMessage(error));
+        if (blockers.length >= 20) break;
+      }
+    }
+    return {versions, blockers};
+  }
+
+  replaceMarkdownBodies(edits: readonly MarkdownBodyEdit[]): void {
+    const instanceId = this.getManifest().id;
+    const files = [...this.markdownBodyFiles(edits)].map(([path, group]) => {
+      const before = this.readMarkdownFile(path);
+      return {path, before, after: renderMarkdownBodyEdits(path, before, group).text, group};
+    });
+    let saved = false;
+    try {
+      for (const {path, before, after, group} of files) {
+        if (before === after) continue;
+        const modified = group.filter(edit => edit.text !== edit.replacement);
+        const changes = modified.map(({kind, id}): MutationChange => ({
+          kind, id, path, effect: 'UPDATED', fields: [kind === 'entry' ? 'content' : 'body'],
+        }));
+        persistMutationWrite(this, changes[0], () => writeFileCrashSafe(path, after, this.dataDir, () => {
+          if (this.readMarkdownFile(path) !== before) throw new Error(`Markdown source changed in ${path}. Preview the edit again.`);
+          this.assertSourceIdentity(instanceId);
+        }));
+        for (const change of changes.slice(1)) recordMutationChange(this, change);
+        saved = true;
+        const {kind, id, replacement} = modified[0];
+        const body = replacement.trim();
+        switch (kind) {
+          case 'entry':
+            this.core.replaceEntryContents(weekFileId(basename(path)), new Map(modified.map(edit => [edit.id, edit.replacement.trim()])));
+            break;
+          case 'project': this.core.upsertEntity(kind, id, {...this.projects.get(id)!, body}); break;
+          case 'action': this.core.upsertEntity(kind, id, {...this.actions.get(id)!, body}); break;
+          case 'artifact': this.core.upsertEntity(kind, id, {...this.artifacts.get(id)!, body}); break;
+        }
+      }
+    } finally {
+      if (saved) {
+        try { this.buildRelationships(); }
+        catch (error) { this.recordRebuildFailure(error); throw error; }
+      }
+    }
+  }
+
+  /** Called by the owner after a fresh incoming-reference check. */
+  deleteSavedRecord(kind: SourceRecordKind, id: string): void {
+    const instanceId = this.getManifest().id;
+    const collection = {entry: 'notes', project: 'projects', action: 'actions', artifact: 'artifacts'} as const;
+    const file = this.files[collection[kind]].get(id);
+    if (!file) throw new Error(`No saved ${kind} "${id}" to delete.`);
+    const changed = (path: string) => new Error(`Source changed in ${path}. Check backlinks and retry deletion.`);
+    const before = this.readMarkdownFile(file);
+    const target = kind === 'entry' ? this.entries.find(entry => entry.meta.created === id)
+      : kind === 'project' ? this.projects.get(id) : kind === 'action' ? this.actions.get(id) : this.artifacts.get(id);
+    const parsed = kind === 'entry' ? parseWeeklyFile(before, basename(file)).value.entries.find(entry => entry.meta.created === id)
+      : kind === 'project' ? parseProjectFile(before).value : kind === 'action' ? parseActionFile(before).value : parseArtifactFile(before).value;
+    const attachments = kind === 'artifact' ? listArtifactAttachments(this.dataDir, id) : [];
+    if (kind === 'artifact' && parsed && 'frontMatter' in parsed) {
+      const metadata = (parsed as Artifact).frontMatter;
+      if (attachments.length) metadata.attachments = attachments;
+      else delete metadata.attachments;
+    }
+    if (!target || !isDeepStrictEqual(parsed, target)) throw changed(file);
+    const weekly = kind === 'entry' ? removeWeeklyEntry(before, basename(file), id) : undefined;
+    const assets = attachments.map(name => {
+      const path = artifactAttachmentPath(this.dataDir, id, name);
+      return {name, path, stat: lstatSync(assertManagedPath(this.dataDir, path, 'file'))};
+    });
+    const {files, errors} = readInstanceIndexes(this.dataDir, collection[kind]);
+    if (errors.length) throw new Error(`Cannot read indexes before deletion: ${errors[0].file}: ${errors[0].message}`);
+    const indexes = files.flatMap(({relPath, content}) => {
+      const path = join(this.dataDir, relPath);
+      const exact = this.readMarkdownFile(path);
+      if (exact !== content) throw changed(path);
+      const after = removeIndexRows(exact, id, path);
+      return after === undefined ? [] : [{path, before: exact, after}];
+    });
+    let history: {path: string; before: RecurrenceHistoryState; staged: RecurrenceHistoryState; after: RecurrenceHistoryState} | undefined;
+    if (kind === 'action' && (this.actions.get(id)?.frontMatter.recurrence !== undefined || this.recurrenceHistory.has(id))) {
+      if (this.recurrenceHistoryError) throw new Error(this.recurrenceHistoryError);
+      const path = this.recurrenceHistoryFile!;
+      const before = readRecurrenceHistoryState(path);
+      if (!isDeepStrictEqual(before.schedules, this.recurrenceHistory)
+        || !isDeepStrictEqual(before.pendingDeletions, this.pendingRecurrenceDeletions)) throw changed(path);
+      if (before.schedules.has(id)) {
+        const staged = {...before, pendingDeletions: new Map(before.pendingDeletions)};
+        staged.pendingDeletions.set(id, relative(this.dataDir, file).split(sep).join('/'));
+        const after = {schedules: new Map(before.schedules), pendingDeletions: new Map(before.pendingDeletions)};
+        after.schedules.delete(id);
+        after.pendingDeletions.delete(id);
+        history = {path, before, staged, after};
+      }
+    }
+
+    let saved = false, failed = false, stagedHistory = false, removedRecord = false;
+    const writeHistory = (path: string, expected: RecurrenceHistoryState, next: RecurrenceHistoryState) => {
+      this.assertSourceIdentity(instanceId);
+      if (!isDeepStrictEqual(readRecurrenceHistoryState(path), expected)) throw changed(path);
+      writeRecurrenceHistory(path, next.schedules, next.pendingDeletions);
+      this.recurrenceHistory = next.schedules;
+      this.pendingRecurrenceDeletions = next.pendingDeletions;
+    };
+    const persist = (change: MutationChange, write: () => void) => {
+      persistMutationWrite(this, change, () => {
+        this.assertSourceIdentity(instanceId);
+        write();
+      });
+      saved = true;
+    };
+    const rewrite = (path: string, original: string, next: string) => writeFileCrashSafe(path, next, this.dataDir, () => {
+      if (this.readMarkdownFile(path) !== original) throw changed(path);
+      this.assertSourceIdentity(instanceId);
+    });
+    const removedLinks = new Map<string, number>();
+    try {
+      if (history && !isDeepStrictEqual(history.before, history.staged)) {
+        // Preserve the accepted baseline until the record is gone, with
+        // enough durable information for the owner to recover after a crash.
+        try {writeHistory(history.path, history.before, history.staged);}
+        catch (error) {
+          recordMutationFailure(this, {kind: 'recurrenceHistory', id, path: history.path, message: errorMessage(error)});
+          throw error;
+        }
+        stagedHistory = true;
+      }
+      // Keep the record addressable if index or attachment cleanup fails.
+      for (const index of indexes) {
+        persist({kind: 'index', id, path: index.path, effect: 'REMOVED'}, () => rewrite(index.path, index.before, index.after));
+      }
+      for (const asset of assets) {
+        persist({kind: 'attachment', id: artifactHandle(id, asset.name), path: asset.path, effect: 'REMOVED'}, () => {
+          const path = assertManagedPath(this.dataDir, asset.path, 'file');
+          const current = lstatSync(path);
+          const {dev, ino, mtimeMs, ctimeMs, size, nlink} = asset.stat;
+          const key = `${dev}:${ino}`, removed = removedLinks.get(key) ?? 0;
+          // Removing an earlier hardlink changes ctime and link count without
+          // modifying the file still exposed by this directory entry.
+          if (current.dev !== dev || current.ino !== ino || current.mtimeMs !== mtimeMs || current.size !== size
+            || current.nlink !== nlink - removed || (removed === 0 && current.ctimeMs !== ctimeMs)) throw changed(path);
+          unlinkSync(path);
+          removedLinks.set(key, removed + 1);
+        });
+      }
+      persist({kind, id, path: file, effect: 'REMOVED'}, () => {
+        if (weekly !== undefined) rewrite(file, before, weekly);
+        else {
+          const path = assertManagedPath(this.dataDir, file, 'file');
+          if (this.readMarkdownFile(path) !== before || (kind === 'artifact' && listArtifactAttachments(this.dataDir, id).length)) throw changed(path);
+          this.assertSourceIdentity(instanceId);
+          unlinkSync(path);
+        }
+      });
+      removedRecord = true;
+      if (history) {
+        const {path, staged, after} = history;
+        persist({kind: 'recurrenceHistory', id, path, effect: 'REMOVED'}, () => {
+          writeHistory(path, staged, after);
+        });
+      }
+    } catch (error) {
+      failed = true;
+      if (history && stagedHistory && !removedRecord) {
+        try {writeHistory(history.path, history.staged, history.before);}
+        catch (rollbackError) {
+          recordMutationFailure(this, {kind: 'recurrenceHistory', id, path: history.path,
+            message: `Cannot clear pending recurrence deletion: ${errorMessage(rollbackError)}`});
+        }
+      }
+      throw error;
+    } finally {
+      if (saved) {
+        try {this.refreshDeletionSnapshot();}
+        catch (error) {
+          const message = `Saved changes could not be read back: ${errorMessage(error)}`;
+          if (!failed) throw new Error(message, {cause: error});
+          recordMutationFailure(this, {message});
+        }
+      }
+    }
+  }
 
   /** Mutation preflight supplies current source to a feature's pure merge
    * transform. Path validation and source observation stay in this adapter. */
@@ -644,11 +939,11 @@ export class Store {
     // Persist before acknowledging the record write, so a restart cannot forget
     // a successfully accepted schedule. A failed record write retains the old
     // baseline. A crash between the two writes errs toward a history diagnostic.
-    if (historyChanged) writeRecurrenceHistory(this.recurrenceHistoryFile!, accepted);
+    if (historyChanged) writeRecurrenceHistory(this.recurrenceHistoryFile!, accepted, this.pendingRecurrenceDeletions);
     try { persistMutationWrite(this, {kind: 'action', id, effect: existsSync(file) ? 'UPDATED' : 'CREATED', path: file},
       () => writeFileCrashSafe(file, serialized, this.dataDir)); }
     catch (error) {
-      if (historyChanged) try { writeRecurrenceHistory(this.recurrenceHistoryFile!, this.recurrenceHistory); }
+      if (historyChanged) try { writeRecurrenceHistory(this.recurrenceHistoryFile!, this.recurrenceHistory, this.pendingRecurrenceDeletions); }
       catch (rollbackError) {
         recordMutationChange(this, {kind: 'recurrenceHistory', id, effect: 'UPDATED', path: this.recurrenceHistoryFile!});
         recordMutationFailure(this, {kind: 'recurrenceHistory', id, path: this.recurrenceHistoryFile!, message: (rollbackError as Error).message});
@@ -668,9 +963,7 @@ export class Store {
   saveArtifact(id: string, frontMatter: ArtifactFrontMatter, body: string | undefined, file: string, fields?: readonly string[]): void {
     assertManagedPath(this.dataDir, file, 'file', true);
     mkdirSync(dirname(file), { recursive: true });
-    const attachments = listArtifactAttachments(this.dataDir, id);
-    if (attachments.length) frontMatter.attachments = attachments;
-    else delete frontMatter.attachments;
+    observeArtifactAttachments(this.dataDir, id, frontMatter);
     const serialized = serializeArtifact(frontMatter, body, file, fields);
     const persisted = parseArtifactFile(serialized).value;
     persistMutationWrite(this, {kind: 'artifact', id, effect: existsSync(file) ? 'UPDATED' : 'CREATED', path: file},
@@ -866,18 +1159,24 @@ export class Store {
   // layout. Each loaded file carries its parse issues, which `take` records
   // tagged with the file's relative path. Nothing here touches the instance
   // fields, so a throw leaves the store as it was.
-  private load(): Loaded {
+  private load(reconcile: boolean, options?: ManagedReadOptions): Loaded {
     const issues: ParseIssue[] = [];
     // Unwrap a parse result, recording its issues against the originating file.
     const take = <T>(result: ParseResult<T>, file: string): T => {
       for (const issue of result.issues) issues.push({ ...issue, file });
       return result.value;
     };
+    const duplicate = (file: string, label: string, previousFile: string) => issues.push({
+      severity: 'error', code: 'duplicate_record_id', file,
+      message: `${label} is also present in ${relative(this.dataDir, previousFile)}. Repair the duplicate before deleting records.`,
+    });
     // Entities keyed by id, each with the absolute path it was loaded from.
     const entities = <T>(files: InstanceFile<T>[], read: (file: InstanceFile<T>) => T = (file) => take(file, file.relPath)) => {
       const values = new Map<string, T>();
       const paths = new Map<string, string>();
       for (const file of files) {
+        const previous = paths.get(file.id);
+        if (previous) duplicate(file.relPath, `Record ID "${file.id}"`, previous);
         values.set(file.id, read(file));
         paths.set(file.id, join(this.dataDir, file.relPath));
       }
@@ -885,20 +1184,29 @@ export class Store {
     };
     const index = (files: InstanceFile<IndexItem[]>[]): IndexItem[] => [...files].reverse().flatMap((file) => take(file, file.relPath));
 
-    const instance = take(readInstanceRecordResult(this.dataDir), MANIFEST_FILE);
-    const data = readInstanceData(this.dataDir, this.readCache);
+    const instance = take(readInstanceRecordResult(this.dataDir, options), MANIFEST_FILE);
+    const data = readInstanceData(this.dataDir, this.readCache, options);
     // Files the reader could not read at all (permissions, races with external
     // edits) surface the same way parse issues do — the agent must know when a
     // query is answering from a partial load.
     issues.push(...data.errors);
 
     const weeks = new Map<string, Entry[]>();
+    const weekPaths = new Map<string, string>();
     const entryFiles = new Map<string, string>();
     for (const wf of data.weeks) {
       const parsed = take(wf, wf.relPath);
       const filePath = join(this.dataDir, wf.relPath);
+      const previousWeek = weekPaths.get(wf.id);
+      if (previousWeek) duplicate(wf.relPath, `Weekly file "${wf.name}"`, previousWeek);
+      weekPaths.set(wf.id, filePath);
       weeks.set(wf.id, parsed.entries);
-      for (const e of parsed.entries) entryFiles.set(e.meta.created, filePath);
+      for (const e of parsed.entries) {
+        const id = e.meta.created;
+        const previous = entryFiles.get(id);
+        if (previous) duplicate(wf.relPath, `Entry ID "${id}"`, previous);
+        entryFiles.set(id, filePath);
+      }
     }
     const noteIndex = index(data.noteIndexes);
     const projects = entities(data.projects);
@@ -909,7 +1217,8 @@ export class Store {
       let result: ParseResult<Artifact> = af;
       try {
         const file = join(this.dataDir, af.relPath);
-        if (reconcileArtifactAttachments(this.dataDir, af.id, result.value, file, this, this.attachmentMetadata)) {
+        if (!reconcile) observeArtifactAttachments(this.dataDir, af.id, result.value.frontMatter);
+        else if (reconcileArtifactAttachments(this.dataDir, af.id, result.value, file, this, this.attachmentMetadata)) {
           result = parseArtifactFile(readManagedText(this.dataDir, file));
         }
       } catch (error) {

@@ -19,6 +19,7 @@ higher-level project to the lower-level project.
 | Unassigned work or absent relationships | `ActionWhere.projectIds`, `ProjectRelationFilter.none` |
 | Project relationship targets and direction | `Project.relatedProjects`, `ProjectRelation.direction` |
 | Filter existing outgoing project relationships | `ProjectWhere.relatedTo` |
+| Find managed references to a record or attachment | `Query.backlinks`, `ManagedBacklinkPage` |
 | Counts and pagination | `ActionPage.offset`, `ActionPage.count`, `ActionPage.totalCount` |
 | Record consistency | `Instance.validation` |
 | Resolve an address or place to coordinates | `Query.geocodeAddress`, `GeocodeAddressInput` |
@@ -51,6 +52,28 @@ means both declare the relationship. `outgoingDescription` and
 `incomingDescription` retain their respective descriptions. Use the `direction`
 list filter to select any combination before pagination; include `BIDIRECTIONAL`
 when selecting every relationship pointing in or out.
+
+## Find backlinks
+
+Use `Query.backlinks` with a canonical saved-record or managed-attachment handle
+in the selected instance. It finds references in Markdown, typed metadata,
+and instance instructions and settings. For an artifact, set
+`includeAttachments: true` to include links to its attachments along with
+links to the artifact itself. Each row identifies the exact destination.
+
+```graphql
+query FindBacklinks($handle: String!) {
+  backlinks(handle: $handle, limit: 20) {
+    complete issue offset count totalCount
+    nodes { sourceKind handle filePath field targetHandle }
+  }
+}
+```
+
+Continue at `offset + count` to read further pages. A null result means the
+target is confirmed absent. An incomplete scan sets `complete` and
+`extensions.complete` to false. Inspect `issue` or `extensions.diagnostics`
+before relying on the count.
 
 ## Filter and rank unified search
 
@@ -226,7 +249,7 @@ Allow untagged capture when a link is declined or no useful link fits.
 ## Maintain projects, actions, and artifacts
 
 - Keep project facts and artifact content current.
-- Close projects rather than delete them.
+- Close completed projects to retain their history.
 - Routine edits need no entry; offer to capture an occasion or decision separately when worth preserving.
 - The server generates IDs and `created` timestamps; an entry's timestamp is always now. ID collisions are rejected before anything is written.
 - A scheduled action with a target calendar maps to an event. Its deadline, description, and body become event notes; include references useful when performing the work.
@@ -251,6 +274,56 @@ inputs and empty incremental lists preserve existing items. Entry `add` and
 `set` can link existing records or create new ones through the link inputs.
 Bodies accept replacement text;
 recurrence uses schedule commands and attachments use file imports/removals.
+
+## Delete saved records
+
+Use `Query.recordDeletionCheck(kind:, id:)` for a read-only check in the selected
+instance. Page through `backlinks(offset:, limit:)` to see each source handle,
+file, authored field, and target handle, including links to an artifact's
+attachments. A non-null `blocker` means deletion cannot proceed.
+
+Use [bulk Markdown find-and-replace](#find-and-replace-in-markdown) for saved
+record bodies. Use typed updates for metadata such as entry tags, related
+projects, and automation prompts, and use `Mutation.updateInstance` for instance
+instructions. Recheck after editing.
+
+Use `Mutation.deleteEntry`, `Mutation.deleteProject`, `Mutation.deleteAction`,
+or `Mutation.deleteArtifact` with the saved record ID. Each mutation checks
+backlinks again before writing and returns `deleted`, `error`, and paged
+`backlinks`. A blocked deletion signals failure and keeps the blocker in
+`extensions.mutations` with empty `changes`. Artifact deletion includes its
+managed attachments. Read confirmed effects before retrying a partial write.
+
+## Find and replace in Markdown
+
+Copy the canonical `instancePath` from `Query.instances` and select one or more
+saved record kinds with their usual filters. An empty filter selects all saved
+records of that kind. Each plan has one case-sensitive literal or ECMAScript
+regex pattern and one replacement. An empty replacement deletes matches. Regex
+replacements can reuse captures with `$1` or `$<name>`.
+
+```graphql
+query PreviewReplacement($instancePath: String!) {
+  previewBulkMarkdownEdit(input: {
+    instancePath: $instancePath
+    select: { entries: {}, projects: {} }
+    find: { literal: "old.example.com" }
+    replacement: "new.example.com"
+  }) {
+    planId affectedRecords affectedFiles blockers
+    changes(limit: 10) {
+      offset count totalCount
+      nodes { handle before after textOffset beforeLength afterLength textTruncated }
+    }
+  }
+}
+```
+
+Use `bulkMarkdownEditPreview(planId:)` to read further change pages. For a long
+body, pass an `offset` to `before` or `after` to inspect another text window.
+Preview reports a plan ID when there are changes and the edit can be applied.
+Review it, then call `applyBulkMarkdownEdit(planId:)` through `mutate`. Refresh
+stale or expired plans and inspect the confirmed mutation changes after applying.
 
 ## Define an entry view
 

@@ -9,7 +9,7 @@
 | Create an instance | `Mutation.createInstance`, `CreateInstanceInput` |
 | Read selected identity, effective settings, instructions, and validation | `Query.activeInstance`; null when no valid selection |
 | Distinguish session selection from discovery membership | `Instance.active`, `Instance.workspace` |
-| Change instructions, Calendar title prefixes, or automation declarations | `Mutation.updateInstance`, `UpdateInstanceInput` |
+| Edit name, description, instructions, settings, or automations | `Mutation.updateInstance`, `UpdateInstanceInput` |
 
 - Prefer one instance unless lasting separation is wanted.
 - Offer the tutorial to new users. After creating with `tutorial: true`, read the project named by `tutorialProjectId` and walk the user through it, starting with the starter actions in the backlog.
@@ -28,18 +28,17 @@ plugin checks, `search` for semantic readiness, and `calendar` for global Calend
 integration status. Expensive checks run only when their section is selected.
 Instance discovery remains on `Query.instances` and `Query.activeInstance`.
 
-`SystemInfo.calendar` is passive; `Mutation.requestCalendarAccess` is the explicit
-permission operation. Read action synchronization results on
-`Instance.calendarSync`. These GraphQL fields do not change the CLI maintenance
-commands below.
+During initial setup, surface the optional Calendar and semantic search steps
+the user needs. Use `SystemInfo.calendar` to check Calendar authorization and
+`Mutation.requestCalendarAccess` to request it explicitly. Read action
+synchronization results on `Instance.calendarSync`.
 
 ## Semantic-search prerequisites
 
 Optional semantic ranking requires Ollama running at the configured endpoint and
 the configured embedding model installed there. The default local model is
-`qwen3-embedding:0.6b`. The setup script reports these prerequisites only when
-the `ollama` command is missing; it does not install or start Ollama or download
-models. Installation and model setup remain the user's responsibility.
+`qwen3-embedding:0.6b`. Setup prints the manual steps for installing the model
+and requesting Calendar access.
 
 Agents can query readiness without selecting or loading an instance:
 
@@ -67,12 +66,16 @@ prerequisites use `SEMANTIC_SEARCH_UNAVAILABLE`; model-service errors use
 `SEMANTIC_SEARCH_FAILED`. Report the cause instead of silently falling back to
 another search method.
 
-## Instance instructions and settings
+## Instance metadata, instructions, and settings
 
-Instructions can be supplied at creation via `CreateInstanceInput.body` and
-replaced afterward via `UpdateInstanceInput.body`. Omit `body` to preserve them;
-an empty string clears them, while null is rejected. Include only instructions
-the user actually stated. Read the saved text through `Instance.body`.
+Set `UpdateInstanceInput.name` or `UpdateInstanceInput.description` to nonblank
+text. Omitted fields keep their values. The instance ID and directory are preserved.
+
+Supply instructions at creation via `CreateInstanceInput.body`. To replace them,
+use `UpdateInstanceInput.body` for inline text or `bodyFile` for an absolute path
+on the machine running the daemon. Omit both to preserve instructions. An empty
+string or file clears them. Include only instructions the user actually stated.
+Read the saved text through `Instance.body`.
 
 Set `UpdateInstanceInput.settings.scheduledEventTitlePrefix` or
 `UpdateInstanceInput.settings.doneEventTitlePrefix` to change Calendar event titles.

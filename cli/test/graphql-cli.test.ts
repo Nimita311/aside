@@ -130,6 +130,25 @@ describe.skipIf(!existsSync(bundle))('GraphQL CLI bundle', () => {
     expect(result.result.extensions.mutations[0].operation).toBe('capture');
   });
 
+  it('returns nonzero for a blocked deletion when the payload error is unselected', () => {
+    const dir = fixture(); init(dir, {name: 'Backlinks', description: 'Blocked deletion'});
+    const created = call(dir, ['mutate', '--document', `mutation {
+      capture(input: {content: "Project entry", description: "Saved",
+        projects: [{create: {name: "Referenced project", description: "Linked in entry metadata"}}]}) {
+        createdProjects {id}
+      }
+    }`]);
+    expect(created.status).toBe(0);
+    const id = created.result.data.capture.createdProjects[0].id;
+    const blocked = call(dir, ['mutate', '--document', 'mutation($id: ID!) {deleteProject(id: $id) {deleted}}',
+      '--variables', JSON.stringify({id})]);
+    expect(blocked.status).toBe(1);
+    expect(blocked.result.data.deleteProject).toEqual({deleted: false});
+    expect(blocked.result.extensions.mutations).toEqual([{
+      operation: 'deleteProject', error: expect.stringContaining('1 incoming reference'), changes: [],
+    }]);
+  });
+
   it('keeps help and invalid inputs from starting a daemon, including query-mode mutation rejection', () => {
     const dir = fixture(), home = join(dir, 'daemon');
     const env = { ...process.env, ASIDE_DAEMON_HOME: home };

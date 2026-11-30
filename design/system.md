@@ -47,6 +47,5 @@ The framework provides a persistent core that users can extend through custom so
 ## Design and Implementation Rules
 
 - **The user's voice.** Authored content reflects the user's words and intent.
-- **Absent empty fields.** Fields without values are omitted to keep records minimal; empty fields encountered during reading are treated as absent.
 - **ISO timestamps.** Timestamps use ISO 8601 with minute precision (`YYYY-MM-DDTHH:MM`). Action schedules and deadlines can also be date-only.
 - **Reverse chronology.** Records are presented newest first by default, including note entries, indexes, and query results.

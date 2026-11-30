@@ -49,6 +49,7 @@ export interface PluginContext {
   find(name: 'claude' | 'codex'): string | null;
   // The CLI the plugins launch from PATH; injectable without changing PATH.
   findAside?(): string | null;
+  reportDaemonPath?: boolean;
   // Alternate bounded reader for status consumers hosted inside a long-lived process.
   readTree?(directory: string): Map<string, Buffer>;
   out(line: string): void;
@@ -636,9 +637,9 @@ function reportInformation(ctx: PluginContext, label: string, value: unknown): v
   section.fields![label] = value;
 }
 
-function reportCheck(ctx: PluginContext, passed: boolean, label: string, detail: string): void {
+function reportCheck(ctx: PluginContext, passed: boolean, label: string, detail: string, code?: string): void {
   const section = ctx.report!;
-  section.value.checks.push({ code: `${section.section}_${label}`.toLowerCase().replace(/[^a-z0-9]+/g, '_'),
+  section.value.checks.push({ code: code ?? `${section.section}_${label}`.toLowerCase().replace(/[^a-z0-9]+/g, '_'),
     label, group: section.section, passed, ...(!passed ? { problems: [detail] } : {}) });
 }
 
@@ -676,12 +677,13 @@ function reportBuilds(ctx: PluginContext): void {
   ctx.report!.section = 'CLI';
   reportInformation(ctx, 'Checkout', ctx.root);
   const aside = asideOnPath(ctx);
-  reportInformation(ctx, 'aside on PATH', aside);
+  const pathLabel = ctx.reportDaemonPath ? 'aside on daemon PATH' : 'aside on PATH';
+  reportInformation(ctx, pathLabel, aside);
   const linkedRoot = aside ? pathCheckout(aside) : null;
   if (linkedRoot) reportInformation(ctx, 'PATH checkout', linkedRoot);
   const differentCheckout = linkedRoot !== null && !samePath(linkedRoot, ctx.root);
-  reportCheck(ctx, aside !== null && !differentCheckout, 'aside on PATH', aside === null ? 'not found'
-    : differentCheckout ? `${aside} (uses checkout ${linkedRoot})` : aside);
+  reportCheck(ctx, aside !== null && !differentCheckout, pathLabel, aside === null ? 'not found'
+    : differentCheckout ? `${aside} (uses checkout ${linkedRoot})` : aside, 'cli_aside_on_path');
   const build = `bash ${shellQuote(join(ctx.root, 'build.sh'))}`;
   if (!aside) reportFix(ctx, `run ${build}, then add npm's global bin directory to PATH.`);
   else if (differentCheckout) reportFix(ctx, `run ${build} to link aside to this CLI checkout.`);

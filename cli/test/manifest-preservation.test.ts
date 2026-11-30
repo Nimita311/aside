@@ -56,13 +56,15 @@ describe('manifest extension preservation', () => {
   it('preserves exact custom large integers and their aliases during a manifest edit', () => {
     directory = mkdtempSync('/private/tmp/aside-manifest-preservation-');
     const file = join(directory, 'aside.md');
-    writeFileSync(file, '---\nid: manifest-preservation\nname: Fixture\ncustom: &details {ticket: 9007199254740993, negative: -9007199254740995}\ncustom_copy: *details\n---\n\nInstance instructions.\n');
+    writeFileSync(file, '---\nid: manifest-preservation\nname: &title Fixture\ncustom_title: *title\ncustom: &details {ticket: 9007199254740993, negative: -9007199254740995}\ncustom_copy: *details\n---\n\nInstance instructions.\n');
     store = new Store(directory);
 
-    handleUpdateInstance(store, { scheduledEventTitlePrefix: 'Plan ' });
+    handleUpdateInstance(store, { name: 'Renamed', scheduledEventTitlePrefix: 'Plan ' });
 
     const saved = splitFrontMatter(readFileSync(file, 'utf8'));
     const metadata = parse(saved.yaml, { intAsBigInt: true });
+    expect(metadata.name).toBe('Renamed');
+    expect(metadata.custom_title).toBe('Fixture');
     expect(metadata.custom).toEqual({ ticket: 9007199254740993n, negative: -9007199254740995n });
     expect(metadata.custom_copy).toEqual(metadata.custom);
     expect(metadata.config.scheduledEventTitlePrefix).toBe('Plan ');

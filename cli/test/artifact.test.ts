@@ -462,7 +462,8 @@ describe('artifact writes', () => {
     expect(store.getArtifact(ID)!.frontMatter.attachments).toEqual(['a.png', 'z.pdf']);
     expect(store.getIssues()).toEqual([]);
     const updated = readFileSync(record, 'utf8');
-    expect(updated).toContain('custom: { nested: [ one, two ] } # Keep this comment');
+    expect(updated).toContain('# Keep this comment');
+    expect(parseDocument(splitFrontMatter(updated).yaml).toJS().custom).toEqual({nested: ['one', 'two']});
     expect(updated.endsWith(body)).toBe(true);
     handleUpdateArtifact(store, { id: ID, files: [{ source: source('new.txt', 'reference') }] });
     expect(readFileSync(record, 'utf8').endsWith(body)).toBe(true);

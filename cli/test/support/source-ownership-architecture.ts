@@ -11,7 +11,7 @@ export interface SourceAccessException {
 
 const sourceReaders: Record<string, ReadonlySet<string>> = {
   'core/instance': new Set(['isAsideDir', 'readInstanceRecordResult', 'readManifestResult', 'readManifest', 'shouldRetainKnownInstance', 'readConfig', 'instancePathError']),
-  'core/reader': new Set(['readInstanceData', 'InstanceReadCache']),
+  'core/reader': new Set(['readInstanceData', 'readInstanceIndexes', 'InstanceReadCache']),
   'core/managed-path': new Set(['readManagedText', 'createManagedReader', 'assertManagedPath']),
   'core/source-metadata': new Set(['readSourceMetadata']),
   'core/artifact': new Set(['listArtifactAttachments', 'collectArtifactReferenceSources']),
@@ -30,7 +30,7 @@ const sourceReaders: Record<string, ReadonlySet<string>> = {
   'mcp/tools/instance': new Set(['handleUpdateInstance']),
   'mcp/tools/artifact': new Set(['createArtifact', 'handleUpdateArtifact', 'prepareCreateArtifact']),
   'source/bootstrap': new Set(['init']),
-  'source/recurrence-history': new Set(['recurrenceHistoryPath', 'readRecurrenceHistory', 'writeRecurrenceHistory']),
+  'source/recurrence-history': new Set(['recurrenceHistoryPath', 'readRecurrenceHistory', 'readRecurrenceHistoryState', 'writeRecurrenceHistory']),
   'source/execution-context': new Set(['readExecutionContextSnapshot']),
   'automation/models': new Set(['readExecutionContext']),
   'daemon/instance-operations': new Set(['bootstrapInstanceSource', 'createInstanceSource']),
@@ -42,7 +42,9 @@ interface Binding {module: string; member?: string}
 interface DeclarationBinding {value?: Binding; initializer?: ts.Expression; member?: string}
 const sourceMethods = new Set(['rebuild', 'watch', 'saveAction', 'saveProject', 'saveArtifact', 'saveEntry', 'saveInstance',
   'addIndexEntry', 'setIndexEntry', 'refreshArtifactAttachments', 'assertSourceIdentity', 'actionMatchesSource',
-  'captureActionSourceGuard', 'prepareSourceMutation', 'assertMutationPaths', 'assertNewRecordPath', 'editInstance', 'prepareArtifactSource', 'prepareActionCreation']);
+  'captureActionSourceGuard', 'prepareSourceMutation', 'assertMutationPaths', 'assertNewRecordPath', 'editInstance', 'prepareArtifactSource', 'prepareActionCreation',
+  'assertMarkdownSourceCurrent', 'previewMarkdownBodyEdits', 'replaceMarkdownBodies',
+  'refreshDeletionSnapshot', 'deleteSavedRecord']);
 const lifecycleMethods = new Set(['setReconciliationOwner', 'requestFeatureReconcile']);
 const methodOperation = (member: string): string | undefined => sourceMethods.has(member) ? `source.${member}`
   : lifecycleMethods.has(member) ? `lifecycle.${member}` : undefined;

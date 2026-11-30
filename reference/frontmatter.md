@@ -15,12 +15,13 @@ Sources: [record types](../cli/src/core/types.ts) · [parsers](../cli/src/core/p
 | Item | Behavior |
 | --- | --- |
 | Schema scope | Valid authored records; tolerant reads may recover values with diagnostics. |
-| Ordinary edits | Preserve custom metadata and bodies. |
+| Formatting | Writers quote YAML strings for their context. Validation uses the parsed values. |
+| Ordinary edits | Preserve custom metadata and unrelated Markdown. |
 | Descriptions | Stored in yearly indexes, not entity frontmatter. |
 | Rename | Preserves IDs and filenames. |
 | Slug letters | Retain Unicode letters, digits, combining marks; require a letter or digit. |
 | Slug normalization | Fold case/NFKC variants; collapse other runs to `-`; cap UTF-8 length. |
-| Empty/missing fields | Generally absent; `recurrence: []` remains meaningful. |
+| Empty/missing fields | Writers omit absent optional fields. Explicit settings and meaningful empties such as `recurrence: []` are preserved. |
 | API clearing | See [GraphQL writes](graphql.md#writes). |
 
 ## Instance manifest
@@ -30,8 +31,8 @@ File: `<instance>/aside.md`. Its Markdown body contains instance instructions.
 | Field | Type | Requirement |
 | --- | --- | --- |
 | `id` | String | Required stable hostname label: 1–63 lowercase ASCII letters, digits, or hyphens; alphanumeric ends |
-| `name` | String | Display name; supplied by creation tools |
-| `description` | String | Discovery summary; supplied by creation tools |
+| `name` | String | Display name, set at creation or edited with `updateInstance` |
+| `description` | String | Discovery summary, set at creation or edited with `updateInstance` |
 | `version` | String | Software version recorded at creation |
 | `automations` | Mapping | Optional [named automations](#automations) |
 | `config` | Mapping | Optional [instance settings](configuration.md#instance-settings) |
@@ -54,6 +55,8 @@ File: `notes/<Monday-year>/<Monday-date>.md`.
 | Entry preamble | Horizontal rule, then fenced YAML tagged `entry`; metadata is inside the weekly body. |
 | Entry body | Markdown after the fence. |
 | Associations | Inline mentions do not replace explicit tags. |
+| Tag list format | YAML flow or block lists. Empty tag lists read as absent. |
+| Custom fields | Allowed and preserved by entry edits. |
 
 | Field | Type | Requirement |
 | --- | --- | --- |

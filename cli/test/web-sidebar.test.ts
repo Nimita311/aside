@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parse } from 'yaml';
+import { splitFrontMatter } from '../src/core/parser.js';
 import { AsideWebServer, type WebBackend } from '../src/web/server.js';
 import { Store } from '../src/source/store.js';
 import { InstanceHost } from '../src/daemon/host.js';
@@ -44,8 +46,9 @@ describe('browser sidebar writes', () => {
     expect(updateSidebar).toHaveBeenCalledOnce();
     const snapshot = await fetch(`${origin}/-/api/instances/sidebar-http/data`, { headers });
     expect((await snapshot.json()).instance.manifest.config.webapp.sidebar).toEqual(sidebar);
-    expect(readFileSync(file, 'utf8')).toContain('appearance: { accent: teal }');
-    expect(readFileSync(file, 'utf8')).toContain('doneEventTitlePrefix: "Done "');
+    expect(parse(splitFrontMatter(readFileSync(file, 'utf8')).yaml).config).toEqual({
+      doneEventTitlePrefix: 'Done ', webapp: {appearance: {accent: 'teal'}, sidebar},
+    });
     expect(readFileSync(file, 'utf8').endsWith('Instructions.  \n')).toBe(true);
     const clear = await post({ sidebar: [], expectedSidebar: sidebar });
     expect(clear.status).toBe(200); expect(store!.getManifest().config?.webapp?.sidebar).toEqual([]);

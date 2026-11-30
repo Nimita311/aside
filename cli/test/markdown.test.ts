@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { withoutCode } from '../src/core/markdown.js';
+import { markdownReferenceText, withoutCode } from '../src/core/markdown.js';
+import { extractContentReferences } from '../src/core/content-reference.js';
 
 describe('Markdown code masking', () => {
   const handle = '#project/2026-10-10-example';
@@ -48,5 +49,134 @@ describe('Markdown code masking', () => {
     expect(masked).not.toContain(handle);
     expect(masked.length).toBe(markdown.length);
     expect(masked.split('\n').length).toBe(markdown.split('\n').length);
+  });
+});
+
+describe('Markdown reference destinations', () => {
+  const base = 'notes/2026/2026-07-13.md';
+  const artifact = '2026-07-17-report';
+  const attachment = `artifacts/2026/${artifact}/view.html`;
+  const relative = `../../${attachment}`;
+  const handle = `#artifact/${artifact}`;
+
+  it('resolves used reference-style links and images, with first definition winning', () => {
+    const text = [
+      '[Open][RePORT view] ![Diagram][] [Report   View]',
+      '',
+      `[Report View]: <${relative}> "Title"`,
+      `[diagram]:`,
+      `    ../../artifacts/2026/${artifact}/figure%20one.png`,
+      '[report view]: ../../projects/2026/unused.md',
+      `[unused]: ${handle}/unused.txt`,
+    ].join('\n');
+    expect(extractContentReferences(text, base)).toEqual([
+      {kind: 'artifact', id: artifact, filename: 'view.html', filePath: attachment},
+      {kind: 'artifact', id: artifact, filename: 'figure one.png', filePath: `artifacts/2026/${artifact}/figure one.png`},
+      {kind: 'artifact', id: artifact, filename: 'view.html', filePath: attachment},
+    ]);
+    expect(markdownReferenceText(text).prose).not.toContain('unused');
+  });
+
+  it('reads rendered HTML destinations and masks code, comments, labels, and external URLs', () => {
+    const text = [
+      `<a href='${relative}' title="A > B">Open</a>`,
+      `<IMG SRC=../../artifacts/2026/${artifact}/figure.png>`,
+      `<iframe src="../../artifacts/2026/${artifact}/another&#46;html">${handle}/fallback.html</iframe>`,
+      `<a title="${handle}/title.txt" href="https://outside.test/${handle}">${handle}/label.txt</a>`,
+      `<!-- <img src="${relative}"> -->`,
+      `<code><img src="${relative}"></code>`,
+      `<p title="${handle}/title.txt">Plain prose</p>`,
+      `<img src="&#35;artifact/${artifact}/escaped.png">`,
+      `\\<img src="${relative}">`,
+      '```html', `<iframe src="${relative}"></iframe>`, '```',
+    ].join('\n');
+    expect(extractContentReferences(text, base)).toEqual([
+      {kind: 'artifact', id: artifact, filename: 'view.html', filePath: attachment},
+      {kind: 'artifact', id: artifact, filename: 'figure.png', filePath: `artifacts/2026/${artifact}/figure.png`},
+      {kind: 'artifact', id: artifact, filename: 'another.html', filePath: `artifacts/2026/${artifact}/another.html`},
+    ]);
+  });
+
+  it('scans the local media attributes resolved by the renderer', () => {
+    const directory = `artifacts/2026/${artifact}`;
+    const text = [
+      `<video src="../../${directory}/talk.mp4" poster="../../${directory}/cover.png">`,
+      `<source src="../../${directory}/talk.webm"><track src="../../${directory}/captions.vtt"></video>`,
+      `<audio src="../../${directory}/audio.mp3"></audio>`,
+      `<video poster="../../${directory}/poster-only.png"></video>`,
+    ].join('\n');
+    expect(extractContentReferences(text, base)).toEqual(
+      ['talk.mp4', 'cover.png', 'talk.webm', 'captions.vtt', 'audio.mp3', 'poster-only.png']
+        .map(filename => ({kind: 'artifact', id: artifact, filename, filePath: `${directory}/${filename}`})),
+    );
+  });
+
+  it('uses rendered Markdown destinations for escaped punctuation, entities, and nested image labels', () => {
+    const directory = `artifacts/2026/${artifact}`;
+    const text = [
+      String.raw`[Open](../../${directory}/report\(draft\).pdf)`,
+      `![Image [draft]](../../${directory}/image&#46;png)`,
+      `[![Preview](../../${directory}/preview.png)](../../${directory}/full.pdf)`,
+      `[Named][report] [Literal](\\${handle}/literal.txt) [Encoded](&#35;artifact/${artifact}/literal.txt)`,
+      '',
+      `[report]: ../../${directory}/reference&#x2e;pdf`,
+    ].join('\n');
+    expect(extractContentReferences(text, base)).toEqual(
+      ['report(draft).pdf', 'image.png', 'preview.png', 'full.pdf', 'reference.pdf']
+        .map(filename => ({kind: 'artifact', id: artifact, filename, filePath: `${directory}/${filename}`})),
+    );
+  });
+
+  it('ignores unused, escaped, and unresolved reference syntax', () => {
+    const text = [
+      `[Unresolved][missing] \\[escaped] [Label ${handle}][external]`,
+      '',
+      `[escaped]: ${relative}`,
+      `[external]: https://outside.test/${handle}`,
+      `[unused]: ${handle}/unused.txt`,
+      '',
+      'Example of a definition inside a paragraph',
+      `[not-a-definition]: ${relative}`,
+      '',
+      '[not-a-definition]',
+    ].join('\n');
+    expect(extractContentReferences(text, base)).toEqual([]);
+  });
+
+  it('keeps real links after literal comment openers', () => {
+    const text = [
+      'A literal comment opener: `<!--`.',
+      '',
+      '~~~html', '<!--', '~~~',
+      '',
+      '\\<!-- also literal',
+      '',
+      `<iframe src="${relative}"></iframe>`,
+    ].join('\n');
+    expect(extractContentReferences(text, base)).toEqual([
+      {kind: 'artifact', id: artifact, filename: 'view.html', filePath: attachment},
+    ]);
+  });
+
+  it('joins soft-broken labels and ignores definitions inside discarded HTML', () => {
+    const text = [
+      '<!--', '```html', '-->',
+      '',
+      '[Open][Report', 'View] [ignored]',
+      '',
+      `[report view]: ${relative}`,
+      '',
+      '<script>', '', `[ignored]: ${handle}/hidden.txt`, '</script>',
+    ].join('\n');
+    expect(extractContentReferences(text, base)).toEqual([
+      {kind: 'artifact', id: artifact, filename: 'view.html', filePath: attachment},
+    ]);
+  });
+
+  it('moves past malformed destinations without consuming later links', () => {
+    const text = '[x]('.repeat(512) + '\n' + '[y](<'.repeat(512) + `\n\n[Open](${relative})`;
+    expect(extractContentReferences(text, base)).toEqual([
+      {kind: 'artifact', id: artifact, filename: 'view.html', filePath: attachment},
+    ]);
   });
 });

@@ -48,7 +48,7 @@ copy: *precise`);
     write({upsert: {edit: task('new')}});
     expect(jobs()).toMatchObject({broken: {invalid: true}, retired: {run: {model: 'retired_catalog_model'}}, edit: task('new')});
     const saved = readFileSync(file(), 'utf8');
-    expect(saved).toContain('broken: { invalid: true } # keep malformed sibling');
+    expect(saved).toContain('# keep malformed sibling');
     expect(saved).toContain('# preserve unavailable model');
     expect(saved).toContain('9007199254740993123 # preserve precise scalar');
     expect(saved).toContain('copy: *precise');

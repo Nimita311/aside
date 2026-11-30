@@ -43,12 +43,13 @@ afterEach(() => {
   vi.restoreAllMocks(); vi.unstubAllGlobals(); document.body.replaceChildren(); localStorage.clear(); history.replaceState(null, '', '/');
 });
 
-async function setup(initialWidth = 1600) {
+async function setup(initialWidth = 1600, initialAllowedLinkSchemes?: readonly string[]) {
   document.body.innerHTML = readFileSync('index.html', 'utf8').replace(/<link\b[^>]*>|<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
   history.replaceState(null, '', '/work/'); localStorage.setItem('animSpeed', '0');
   vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   let width = initialWidth, renamed = false;
+  let allowedLinkSchemes = initialAllowedLinkSchemes;
   const frame = element('workspace-frame'), flow = element('flow');
   vi.spyOn(window, 'innerWidth', 'get').mockImplementation(() => width);
   vi.spyOn(frame, 'clientWidth', 'get').mockImplementation(() => frame.dataset.reader === 'html' ? width : Math.min(1920, width));
@@ -66,6 +67,7 @@ async function setup(initialWidth = 1600) {
     const id = match[1];
     if (!match[2]) return Response.json({ id, name: id, path: `/fixture/${id}` });
     const data = snapshotFixture(id, `Review #action/${action} before launch.`);
+    if (allowedLinkSchemes) data.instance!.manifest.config = { webapp: { allowedLinkSchemes } };
     if (renamed) data.projects[0][1].frontMatter.name = 'Renamed program';
     data.weeks[0][1][0].meta.projects = [project];
     data.projects[0][1].body = `The project body links to #action/${action}.\n\nA second paragraph preserves the reader's place.`;
@@ -82,7 +84,12 @@ async function setup(initialWidth = 1600) {
   app.applyAnimSpeed(); app.setupContextPanel(); app.setupModals(); app.setupNavigationSidebar();
   await app.connectToInstance('work');
   await vi.waitFor(() => expect(document.querySelector('#flow .tag-project')).not.toBeNull());
-  return { api: app, rename() { renamed = true; }, resize(next: number) { width = next; app!.navigationSidebar!.layout(); } };
+  return {
+    api: app,
+    rename() { renamed = true; },
+    resize(next: number) { width = next; app!.navigationSidebar!.layout(); },
+    setAllowedLinkSchemes(next: readonly string[]) { allowedLinkSchemes = next; },
+  };
 }
 
 function timelineProject(): HTMLElement { return document.querySelector<HTMLElement>(`#flow .tag-project[data-ref-id="${project}"]`)!; }
@@ -333,5 +340,31 @@ describe('context panel application navigation', () => {
     expect(api.contextPanel!.getState()).toMatchObject({ open: true, mode: 'expanded' });
     expect(element('side-panel-body').scrollTop).toBe(74);
     expect(api.state.filter).toBeNull();
+  });
+
+  it('rebuilds the open record body and flow when an allowed link scheme is removed', async () => {
+    const { api, setAllowedLinkSchemes } = await setup(1600, ['issue-tracker']);
+    timelineProject().click(); await vi.waitFor(() => expect(title()).toBe('Good program'));
+    element('btn-context-expand').click(); element('btn-context-content').click();
+    const body = document.querySelector('#side-panel-body .detail-body');
+    const entry = document.querySelector('#flow .entry-content');
+    expect(body).not.toBeNull();
+    expect(entry).not.toBeNull();
+    expect(api.getRenderOpts().allowedLinkSchemes).toEqual(['issue-tracker']);
+
+    setAllowedLinkSchemes([]);
+    const update = await api.state.store!.check('light', api.currentHotSet());
+    expect(update?.summary.indexesChanged).toBe(true);
+    expect(update?.summary.entities.size).toBe(0);
+    await api.applyDataUpdate(update!);
+    expect(api.getRenderOpts().allowedLinkSchemes).toEqual([]);
+
+    const replacement = document.querySelector('#side-panel-body .detail-body');
+    const replacementEntry = document.querySelector('#flow .entry-content');
+    expect(replacement?.textContent).toContain('The project body links to');
+    expect(replacementEntry?.textContent).toContain('before launch');
+    expect(replacement).not.toBe(body);
+    expect(replacementEntry).not.toBe(entry);
+    expect(api.contextPanel!.getState()).toMatchObject({ open: true, mode: 'expanded', view: 'content' });
   });
 });

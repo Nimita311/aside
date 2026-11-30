@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { renderContextContent } from '../src/context-render';
 import { renderContextEssentials } from '../src/context-essentials';
-import { renderArtifactDetail, renderAssetDetail, renderEntryDetail, type RenderOptions } from '../src/render';
+import { renderArtifactDetail, renderAssetDetail, renderEntry, renderEntryDetail, type RenderOptions } from '../src/render';
 import type { Artifact } from '../lib/types';
 
 const options: RenderOptions = {
@@ -13,6 +13,23 @@ const options: RenderOptions = {
 };
 
 afterEach(() => document.body.replaceChildren());
+
+it('preserves single newlines in entry bodies and uses document layout for artifact bodies', () => {
+  // Keep the multiline paragraph after a lead-in for Happy DOM's sanitizer traversal.
+  const markdown = 'Review progress.\n\n**Status:** Ready\n**Next:** Review.';
+  const entry = { meta: { created: options.now }, weekFile: '2026-10-12', content: markdown };
+  const feed = renderEntry(entry, options, document.createElement('main'));
+  const detail = renderEntryDetail(entry, options);
+  const artifact = renderArtifactDetail('2026-10-12-brief', {
+    frontMatter: { name: 'Brief', created: '2026-10-12' }, body: markdown,
+  }, undefined, options);
+
+  for (const root of [feed, detail]) {
+    expect(root.querySelectorAll('.rendered-content p > br')).toHaveLength(1);
+  }
+  expect(artifact.querySelectorAll('.rendered-content p > strong')).toHaveLength(2);
+  expect(artifact.querySelector('.rendered-content br')).toBeNull();
+});
 
 describe('context summary boundaries', () => {
   it.each([

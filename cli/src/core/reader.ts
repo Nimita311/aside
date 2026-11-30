@@ -1,13 +1,14 @@
 import { readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parseWeeklyFile, parseProjectFile, parseActionFile, parseArtifactFile, parseIndex } from './parser.js';
-import { createManagedReader } from './managed-path.js';
+import { createManagedReader, type ManagedReadOptions } from './managed-path.js';
 import type {
   WeeklyValue,
   Project,
   Action,
   Artifact,
   IndexItem,
+  IndexKind,
   ParseIssue,
   ParseResult,
 } from './types.js';
@@ -166,10 +167,10 @@ function readIndexes<T>(
 
 // Read an instance's entities and their indexes from disk. The
 // single place that maps the on-disk layout to in-memory data.
-export function readInstanceData(dataDir: string, cache?: InstanceReadCache): InstanceData {
+export function readInstanceData(dataDir: string, cache?: InstanceReadCache, options?: ManagedReadOptions): InstanceData {
   dataDir = resolve(dataDir);
   const errors: ParseIssue[] = [];
-  const reader = createManagedReader(dataDir);
+  const reader = createManagedReader(dataDir, options);
   cache?.begin();
   try {
     return {
@@ -184,4 +185,9 @@ export function readInstanceData(dataDir: string, cache?: InstanceReadCache): In
       errors,
     };
   } finally { cache?.end(); }
+}
+
+export function readInstanceIndexes(dataDir: string, kind: IndexKind): {files: InstanceFile<IndexItem[]>[]; errors: ParseIssue[]} {
+  const errors: ParseIssue[] = [];
+  return {files: readIndexes(dataDir, kind, parseIndex, errors, createManagedReader(dataDir, {strictUtf8: true})), errors};
 }

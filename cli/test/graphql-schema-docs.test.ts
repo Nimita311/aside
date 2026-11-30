@@ -243,7 +243,7 @@ describe('GraphQL agent schema documentation', () => {
     expect(field('Instance', 'body').description).toContain('UpdateInstanceInput.body');
     const instanceInput = data.__schema.types.find(type => type.name === 'UpdateInstanceInput')!;
     if (instanceInput.kind !== 'INPUT_OBJECT') throw new Error('UpdateInstanceInput must be an input object');
-    expect(instanceInput.inputFields.map(item => item.name)).toEqual(expect.arrayContaining(['automations', 'settings', 'body']));
+    expect(instanceInput.inputFields.map(item => item.name)).toEqual(expect.arrayContaining(['name', 'description', 'automations', 'settings', 'body', 'bodyFile']));
     for (const name of ['automationEdits', 'scheduledEventTitlePrefix', 'doneEventTitlePrefix']) {
       expect(instanceInput.inputFields.map(item => item.name)).not.toContain(name);
     }

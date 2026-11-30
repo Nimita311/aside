@@ -22,7 +22,7 @@ import type { SystemDaemonSnapshot } from '../graphql/system-daemon.js';
 // syncer, and web server, plus the operations clients run against them (see
 // design/runtime.md, Data ownership). It owns no sockets — the daemon wraps it — so the
 // same host runs in-process under tests.
-import { resolve, relative } from 'node:path';
+import { isAbsolute, resolve, relative } from 'node:path';
 import { validateToolArgs } from '../mcp/schemas.js';
 import { Store } from '../source/store.js';
 import { handleQueryArtifacts } from '../mcp/tools/query.js';
@@ -55,7 +55,16 @@ import {type ExecutionContextSnapshot} from '../core/execution-context.js';
 import {bootstrapInstanceSource, createInstanceSource, type InstanceAdmissionResult} from './instance-operations.js';
 import type {InitOptions} from '../source/bootstrap.js';
 import {InstanceOperationError} from '../core/instance-operation-error.js';
-import type {MutationResult} from '../source/mutation-result.js';
+import {MutationWriteError, type MutationResult} from '../source/mutation-result.js';
+import { BulkMarkdownEdits, bulkMarkdownBlocker } from './bulk-markdown.js';
+import type { BulkMarkdownApplyOptions, BulkMarkdownEditInput, BulkMarkdownEditResult, BulkMarkdownRequestOptions } from '../graphql/bulk-markdown.js';
+import type { DeleteRecordResult } from '../graphql/delete-record.js';
+import type { BacklinkRequestOptions } from '../graphql/managed-backlinks.js';
+import type { SourceRecordKind } from '../source/source-health.js';
+import { collectDeletionBacklinks, collectManagedBacklinks } from './managed-backlinks.js';
+
+export interface InstanceLoadOptions {reconcile?: boolean}
+type UseInstance = (path: string, options?: InstanceLoadOptions) => string;
 
 export interface ToolResult {
   text: string;
@@ -107,6 +116,8 @@ export function instanceKey(path: string): string {
 }
 
 export class InstanceHost {
+  private readonly bulkMarkdown = new BulkMarkdownEdits();
+
   private key(path: string): string {
     const absolute = resolve(path);
     return this.instances.has(absolute) || this.catalogueRecords.has(absolute) || this.passiveRecords.has(absolute)
@@ -604,7 +615,7 @@ export class InstanceHost {
   }
 
   // Load an instance — cache, watcher, calendar syncer — or return it loaded.
-  load(path: string): Loaded {
+  load(path: string, options?: InstanceLoadOptions): Loaded {
     const key = this.key(path);
     const existing = this.instances.get(key);
     if (existing) return existing;
@@ -613,7 +624,7 @@ export class InstanceHost {
       if (!shouldRetainKnownInstance(key)) this.unloadKey(key);
       throw error;
     }
-    const store = new Store(key);
+    const store = new Store(key, options);
     this.admittedKeys.set(resolve(path), key);
     // The syncer reads the instance id and config from the store's manifest at
     // use time, so a later aside.md edit (e.g. adding the missing `id`) takes
@@ -702,7 +713,16 @@ export class InstanceHost {
 
   // A GraphQL MCP request includes session selection explicitly. Store access
   // is lazy so discovery, introspection, and instance creation need no default.
-  graphql(session: InstanceSession, mode: 'query' | 'mutation', args: GraphQLArgs, signal?: AbortSignal, use: (path: string) => string = path => path, onInstancePathError?: () => void, navigationOrigin?: string) {
+  graphql(session: InstanceSession, mode: 'query' | 'mutation', args: GraphQLArgs, signal?: AbortSignal, use: UseInstance = path => path, onInstancePathError?: () => void, navigationOrigin?: string) {
+    let backlinkSource: Store | undefined;
+    const backlinkSnapshot = () => {
+      if (!backlinkSource) {
+        const root = this.key(session.requireInstance());
+        if (!isAsideDir(root)) throw instancePathError(root);
+        backlinkSource = new Store(root, {reconcile: false, strictUtf8: true});
+      }
+      return backlinkSource;
+    };
     return executeGraphQL(() => this.load(use(session.requireInstance())).store, mode, args, {
       resolveStore: this.resolveStore, loadedInstance: this.loadedInstance, executionContext: this.executionContext,
       observeInstance: path => {this.observeInstances([path]); return this.availableInstances([path]).length > 0;},
@@ -711,6 +731,18 @@ export class InstanceHost {
       semanticReconcile: this.reconcileSemantic, onMutation: this.instanceMutations,
       geocodeAddress,
       mutate: prepare => this.mutate(this.load(session.requireInstance()), prepare),
+      previewBulkMarkdownEdit: (input, options) => this.previewBulkMarkdownEdit(input, options),
+      bulkMarkdownEditPreview: planId => this.bulkMarkdown.inspect(planId),
+      applyBulkMarkdownEdit: (planId, options) => this.applyBulkMarkdownEdit(planId, use, options),
+      managedBacklinks: async (target, includeAttachments, options) => {
+        options.check();
+        return collectManagedBacklinks(backlinkSnapshot(), target, {...options, includeAttachments});
+      },
+      recordDeletionCheck: async (kind, id, options) => {
+        options.check();
+        return collectDeletionBacklinks(backlinkSnapshot(), kind, id, options);
+      },
+      deleteRecord: (kind, id, options) => this.deleteRecord(session.requireInstance(), use, kind, id, options),
       systemDaemon: this.systemDaemon,
       systemInstallation: options => collectSystemInstallation({...options, cwd: session.workingDirectory}),
       calendarStatus: () => collectCalendarStatus(this.cal),
@@ -728,7 +760,73 @@ export class InstanceHost {
         const result = await this.show(use(session.requireInstance()), input);
         return navigationOrigin ? `${navigationOrigin}/${result.route}` : result.url ?? `http://localhost:${result.port}/${result.route}`;
       },
-    });
+    }).finally(() => backlinkSource?.close());
+  }
+
+  private async previewBulkMarkdownEdit(input: BulkMarkdownEditInput, options: BulkMarkdownRequestOptions) {
+    if (!isAbsolute(input.instancePath)) throw new Error('Bulk edits require an absolute instancePath from Query.instances.');
+    const root = this.key(input.instancePath);
+    const loaded = this.instances.get(root);
+    if (loaded) return this.bulkMarkdown.prepare(loaded.store, input, this.searches, options);
+    if (!isAsideDir(root)) throw instancePathError(root);
+    // Preview can observe a passive instance without admitting it or starting maintenance.
+    const store = new Store(root, {reconcile: false});
+    try {return await this.bulkMarkdown.prepare(store, input, this.searches, options);}
+    finally {store.close();}
+  }
+
+  private async deleteRecord(path: string, use: UseInstance, kind: SourceRecordKind, id: string, options: BacklinkRequestOptions): Promise<DeleteRecordResult> {
+    options.check();
+    const loadOptions = {reconcile: false};
+    const {store} = this.load(use(path, loadOptions), loadOptions);
+    const root = store.getDataDir(), instanceId = store.getManifest().id;
+    let check: ReturnType<typeof collectDeletionBacklinks> | undefined;
+    try {
+      const {value, result} = this.sources.mutation(store, () => {
+        // The guard and persistence share one synchronous owner operation. It
+        // sees external edits even when the watcher has yet to publish them.
+        store.refreshDeletionSnapshot();
+        check = collectDeletionBacklinks(store, kind, id, options);
+        if (!check.blocker && store.getManifest().id !== instanceId) {
+          check = {...check, blocker: 'The selected instance identity changed. Confirm the instance before retrying deletion.'};
+        }
+        options.check();
+        if (!check.blocker && !check.backlinks.length) store.deleteSavedRecord(kind, id);
+        return check;
+      });
+      return {...value, root, instanceId, result};
+    } catch (error) {
+      if (!check || !(error instanceof MutationWriteError)) throw error;
+      return {...check, root, instanceId, result: error.partialResult, readbackError: error.readbackError};
+    }
+  }
+
+  private async applyBulkMarkdownEdit(planId: string, use: UseInstance, options: BulkMarkdownApplyOptions): Promise<BulkMarkdownEditResult> {
+    options.check();
+    const plan = this.bulkMarkdown.take(planId, options.checkReceiptBudget);
+    const loadOptions = {reconcile: false};
+    const {store} = this.load(use(plan.root, loadOptions), loadOptions);
+    const {root, instanceId} = plan;
+    if (store.getDataDir() !== root) throw new Error('Bulk edit instance changed. Preview the edit again.');
+    if (store.getSourceVersion() !== plan.version) throw new Error('Instance source changed since the bulk edit preview. Preview the edit again.');
+    await this.bulkMarkdown.assertSelectionCurrent(store, plan, this.searches, options);
+    try {
+      const {result} = this.sources.mutation(store, () => {
+        const blocker = bulkMarkdownBlocker(store);
+        if (blocker) throw new Error(`${blocker} Preview the edit again after resolving the issue.`);
+        if (store.getManifest().id !== instanceId || store.getSourceVersion() !== plan.version) {
+          throw new Error('Instance source changed since the bulk edit preview. Preview the edit again.');
+        }
+        try { store.assertMarkdownSourceCurrent(); }
+        catch (error) { this.sources.invalidate(store); throw error; }
+        options.check();
+        store.replaceMarkdownBodies(plan.changes);
+      });
+      return {root, instanceId, result};
+    } catch (error) {
+      if (!(error instanceof MutationWriteError)) throw error;
+      return {root, instanceId, result: error.partialResult, readbackError: error.readbackError};
+    }
   }
 
   private run(loaded: Loaded, name: string, args: any, signal?: AbortSignal): string | Promise<string> {

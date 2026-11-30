@@ -228,6 +228,7 @@ function getRenderOpts(): RenderOptions {
     expandProjects: state.expandProjects,
     expandActions: state.expandActions,
     activeFilter: filter,
+    allowedLinkSchemes: store?.getInstance()?.manifest.config?.webapp?.allowedLinkSchemes,
     onAssetClick: openAsset,
     assetFileUrl: path => store?.assetUrl(path) ?? null,
     onWebpageReady: frame => {
@@ -2448,7 +2449,10 @@ function currentHotSet(): HotSet {
 // cursor, so an external change animates like any other re-render.
 async function applyDataUpdate(update: PendingUpdate): Promise<void> {
   const coverage = JSON.stringify([state.store?.getSearchProgress(), state.store?.getDiagnostics()]);
+  const schemes = () => JSON.stringify(state.store?.getInstance()?.manifest.config?.webapp?.allowedLinkSchemes ?? []);
+  const previousSchemes = schemes();
   update.apply();
+  const linkSchemesChanged = previousSchemes !== schemes();
   const { weeks, entities, assets, indexesChanged } = update.summary;
   const source = timelineContext().source;
   const activityChanged = weeks.size > 0 || entities.size > 0 || indexesChanged ||
@@ -2462,7 +2466,7 @@ async function applyDataUpdate(update: PendingUpdate): Promise<void> {
   const target = currentContext(), ref = target.ref, doc = target.doc, interaction = contextInteraction;
   const recordPath = documentFilePath(doc ?? { kind: 'detail' }, ref);
   const attachmentPath = doc?.kind === 'asset' ? doc.path : doc?.kind === 'artifact' ? selectedArtifactPath(doc.id, doc.filename) : null;
-  const contextRecordChanged = assets.has(recordPath) || !!attachmentPath && assets.has(attachmentPath) ||
+  const contextRecordChanged = linkSchemesChanged || assets.has(recordPath) || !!attachmentPath && assets.has(attachmentPath) ||
     (doc?.kind === 'artifact' ? entities.has(entityKey('artifact', doc.id)) :
       ref?.type === 'entry' ? weeks.has(entryWeek(ref.id)) :
       ref ? entities.has(entityKey(ref.type, ref.type === 'action' ? actionSourceId(ref.id) : ref.id)) : !doc && indexesChanged) ||
@@ -2483,8 +2487,8 @@ async function applyDataUpdate(update: PendingUpdate): Promise<void> {
   } else if (contextRecordChanged) await showSidePanel(panelSnapshot(), false, false, false);
   syncNavigationSidebar();
   updateSourcePill();
-  // A document still being routed into the panel reloads only when its own
-  // record changed.
+  // A document still being routed into the panel reloads when its content
+  // or URL policy changes.
   if (state.doc) {
     let docChanged: boolean;
     if (state.doc.kind === 'artifact') {
@@ -2496,7 +2500,7 @@ async function applyDataUpdate(update: PendingUpdate): Promise<void> {
         (entities.has(entityKey(state.filter.type, state.filter.type === 'action' ? actionSourceId(state.filter.id) : state.filter.id)) ||
           state.filter.type === 'action' && state.filter.id.startsWith('~') && [...entities].some(id => id.startsWith('#action/')) && !state.store?.getCachedAction(state.filter.id));
     }
-    if (docChanged) await updateDoc(true);
+    if (linkSchemesChanged || docChanged) await updateDoc(true);
   }
   // An open search re-runs over the updated indexes.
   searchUi.rerunOpenSearch();

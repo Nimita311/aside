@@ -54,10 +54,42 @@ Browser aliases disambiguate directories without changing durable IDs.
 
 Malformed input yields usable recovered content and explicit diagnostics, never
 a silent claim of completeness. Absence and counts require complete observations.
-Validate mutations before persistence and preserve authored extensions. A later
-failure can leave earlier writes saved; receipts must expose confirmed effects.
-An uncertain mutation must be read back before retrying, rather than repeated
-automatically.
+Validate mutations before persistence. A later failure can leave earlier writes
+saved, so receipts expose confirmed effects. Read back an uncertain mutation
+before retrying it.
+
+A write followed by a read preserves the stored value, its meaning, and whether a
+setting is inherited or explicit. Reprinting canonical structured data yields
+identical bytes. Equivalent valid input spellings converge on the same printed form.
+
+Omit schema defaults and empty fields when omission preserves intent. Keep explicit
+choices that pin behavior, even when they match the inherited default. Keep meaningful
+null or empty values such as an empty recurrence schedule.
+
+Writers share YAML quoting and collection formatting appropriate to the context.
+Validation uses parsed values and schema semantics. Patches preserve unrelated
+content and custom metadata.
+
+## Bulk edits
+
+GraphQL over MCP supports bulk find-and-replace within one explicitly
+identified instance. A request selects saved entries, projects, actions, or
+artifacts using existing record filters, then applies one literal or regex
+replacement to their Markdown bodies. Regex replacements can reuse captured
+text. An empty replacement removes the matched text. Front matter and text
+outside the matches are preserved.
+
+A read-only preview reports the affected records and files, paged diffs, and
+blockers. Apply identifies the reviewed plan and checks that the instance,
+matches, and source content used by the preview are still current. Incomplete
+observations or invalid results block writes. The daemon evaluates the plan
+locally and groups changes into one write per affected file. Apply follows the
+ordinary rules for reporting confirmed effects.
+
+Managed backlinks can be queried independently of deletion. Deletion of a saved
+entry, project, action, or artifact checks incoming references again and blocks
+removal while any remain or the check is incomplete.
+Use bulk Markdown edits for saved record bodies and typed updates for other sources.
 
 ## Search
 

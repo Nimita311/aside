@@ -1,4 +1,5 @@
-import { isMap, stringify } from 'yaml';
+import { isMap } from 'yaml';
+import { stringifyYaml } from './yaml.js';
 import { assertAutomationDeclarations } from '../automation/declaration.js';
 import type { AutomationDeclarations } from './automation.js';
 import { assertArgList, assertArtifactPrompt, assertKnownKeys, assertNonblankText, assertTimeZone, mapping, modelSelector, timeoutMs } from './automation.js';
@@ -136,9 +137,8 @@ export function applyAutomationEditsToMetadata(source: string, edits: Automation
         fields.push(['automations', name, key]);
       }
     }
-    assertAutomationDeclarations({[name]: merged});
-    desired[name] = merged;
+    desired[name] = assertAutomationDeclarations({[name]: merged})[name];
   }
   if (!remainingNames.size && currentNames.size) return mergeMetadata(source, '{}', ['automations'], context);
-  return mergeMetadata(source, stringify({automations: desired}), fields, context);
+  return mergeMetadata(source, stringifyYaml({automations: desired}), fields, context);
 }

@@ -7,7 +7,7 @@ import {assertManagedPath} from '../core/managed-path.js';
 // a dot, which the reader and the Store's watcher both ignore. Shared with the
 // Store's entity/weekly writes — every data-file write is crash-safe.
 // Replacements retain the existing file's permission bits, independent of umask.
-export function writeFileCrashSafe(path: string, data: string, managedRoot?: string): void {
+export function writeFileCrashSafe(path: string, data: string, managedRoot?: string, beforeReplace?: () => void): void {
   if (managedRoot !== undefined) path = assertManagedPath(managedRoot, path, 'file', true);
   const existing = lstatSync(path, { throwIfNoEntry: false });
   const mode = existing?.isFile() ? existing.mode & 0o7777 : undefined;
@@ -22,6 +22,7 @@ export function writeFileCrashSafe(path: string, data: string, managedRoot?: str
     }
     finally { closeSync(fd); }
     if (managedRoot !== undefined) assertManagedPath(managedRoot, path, 'file', true);
+    beforeReplace?.();
     renameSync(tmp, path);
   } catch (e) {
     try {

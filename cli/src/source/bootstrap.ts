@@ -1,6 +1,7 @@
 import { mkdirSync, existsSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { stringify } from 'yaml';
+import { stringifyYaml } from '../core/yaml.js';
+import { serializeRecord } from './serialize.js';
 import { VERSION } from '../version.js';
 import { createInstanceId } from '../core/identity.js';
 import { formatDate, formatTimestamp, getMonday, getSunday, getWeekNumber } from '../core/date.js';
@@ -53,10 +54,7 @@ function buildManifest(name: string, description: string, body?: string): string
     name: trimmedName,
     description: description.trim(),
   };
-  let content = `---\n${stringify(frontMatter).trimEnd()}\n---\n`;
-  const trimmedBody = body?.trim();
-  if (trimmedBody) content += `\n${trimmedBody}\n`;
-  return content;
+  return serializeRecord(stringifyYaml(frontMatter), body?.trim());
 }
 
 export interface InitOptions {

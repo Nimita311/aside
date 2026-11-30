@@ -89,4 +89,6 @@ MCP creates, queries, updates, and shows artifacts, maintains indexes, and impor
 
 The webapp includes artifacts in search and previews attachments in the reader. Markdown iframe embeds can target attachment handles or external pages. HTML authoring and SDK behavior follow the [interface design](interfaces.md#artifact-sdk).
 
+Deleting an artifact also removes its managed attachments. Incoming references to the artifact or its attachments block the operation under the [record deletion rules](runtime.md#bulk-edits).
+
 Existing saved content can be promoted into artifact records.

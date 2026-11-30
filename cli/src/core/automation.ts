@@ -31,12 +31,15 @@ export function automationName(key: string): string {
 export function automationDeclarations(value: unknown, log: IssueLog): AutomationDeclarations | undefined {
   if (value === undefined) return undefined;
   try {
-    const declarations = mapping(value, 'automations');
-    for (const [name, declaration] of Object.entries(declarations)) {
-      try { validateDefinition(declaration); }
-      catch (error) { log.error('invalid_automation', (error as Error).message, `automations.${name}`); }
-    }
-    return declarations;
+    const declarations = Object.entries(mapping(value, 'automations'));
+    if (!declarations.length) return undefined;
+    return Object.fromEntries(declarations.map(([name, declaration]) => {
+      try { return [name, validateDefinition(declaration)]; }
+      catch (error) {
+        log.error('invalid_automation', (error as Error).message, `automations.${name}`);
+        return [name, declaration];
+      }
+    }));
   }
   catch (error) { log.error('invalid_automation', String((error as Error).message), 'automations'); return undefined; }
 }
@@ -108,31 +111,39 @@ export function validateRunDefinition(value: unknown): AutomationDefinition['run
   if ((run.script !== undefined) === (run.model !== undefined)) throw new Error('run must specify exactly one of script or model');
   if (run.script !== undefined) {
     keys(run, ['script', 'args'], 'run'); text(run.script, 'run.script'); args(run.args, 'run.args');
-  } else {
-    keys(run, ['model', 'prompt'], 'run');
-    modelSelector(run.model, 'run.model');
-    assertArtifactPrompt(run.prompt);
+    return {script: run.script, ...(run.args === undefined ? {} : {args: [...run.args as string[]]})};
   }
-  return structuredClone(value) as AutomationDefinition['run'];
+  keys(run, ['model', 'prompt'], 'run');
+  modelSelector(run.model, 'run.model');
+  assertArtifactPrompt(run.prompt);
+  return {model: run.model, prompt: run.prompt};
 }
 export function validateDefinition(value: unknown): AutomationDefinition {
   const def = mapping(value, 'automation');
   keys(def, ['schedule', 'run', 'enabled', 'timeout', 'overlap'], 'automation');
   if (def.enabled !== undefined && typeof def.enabled !== 'boolean') throw new Error('enabled must be a boolean');
-  validateTimeout(def.timeout);
+  const timeout = validateTimeout(def.timeout);
   if (def.overlap !== undefined && def.overlap !== 'latest' && def.overlap !== 'skip') throw new Error('overlap must be latest or skip');
   const schedule = mapping(def.schedule, 'schedule');
   if (['cron', 'rrule', 'at'].filter(key => schedule[key] !== undefined).length !== 1) throw new Error('schedule must specify exactly one of cron, rrule, at');
   const kind = schedule.cron !== undefined ? 'cron' : schedule.rrule !== undefined ? 'rrule' : 'at';
   keys(schedule, kind === 'cron' ? ['cron', 'timezone'] : kind === 'rrule' ? ['rrule', 'dtstart', 'timezone'] : ['at'], 'schedule');
   text(schedule[kind], `schedule.${kind}`);
-  if (kind === 'rrule') text(schedule.dtstart, 'schedule.dtstart');
   if (schedule.timezone !== undefined) {
     text(schedule.timezone, 'schedule.timezone');
     assertTimeZone(schedule.timezone);
   }
-  validateRunDefinition(def.run);
-  return structuredClone(value) as AutomationDefinition;
+  const zone = schedule.timezone === undefined ? {} : {timezone: schedule.timezone};
+  let timing: AutomationSchedule;
+  if (kind === 'rrule') {
+    text(schedule.dtstart, 'schedule.dtstart');
+    timing = {rrule: schedule[kind], dtstart: schedule.dtstart, ...zone};
+  } else if (kind === 'cron') timing = {cron: schedule[kind], ...zone};
+  else timing = {at: schedule[kind]};
+  return {schedule: timing, run: validateRunDefinition(def.run),
+    ...(def.enabled === undefined ? {} : {enabled: def.enabled}),
+    ...(timeout === undefined ? {} : {timeout}),
+    ...(def.overlap === undefined ? {} : {overlap: def.overlap})};
 }
 export function validateExecutionConfig(value: unknown): ExecutionConfig {
   const config = mapping(value, 'execution');

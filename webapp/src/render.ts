@@ -5,6 +5,7 @@ import { prepareWideBlocks } from './wide-content';
 import { webpageFrame } from './webpage';
 import type { Artifact } from '../../cli/src/core/types';
 import { splitFrontMatter } from '../../cli/src/core/markdown';
+import { assertWebappAllowedLinkSchemes } from '../../cli/src/core/webapp-config';
 import {
   artifactHandle, artifactRecordPath, artifactAttachmentRelativePath, artifactContentFilename,
   assertArtifactId, assertAttachmentFilename, parseArtifactHandle,
@@ -74,6 +75,7 @@ export interface RenderOptions extends DateTimePreferences {
   expandActions: boolean;
   // The selected entity scope is highlighted without changing reference text.
   activeFilter: EntityRef | null;
+  allowedLinkSchemes?: readonly string[];
   // Context Essentials supplies identity and summary facts for embedded records.
   omitContextHeader?: boolean;
   resolveName: ResolveName;
@@ -394,9 +396,21 @@ function replaceMentions<M extends { index: number; length: number }>(
   }
 }
 
+type MarkdownStyle = 'document' | 'comment';
+
+function markdownUriMatcher(schemes: readonly string[] = []): RegExp {
+  // ALLOWED_URI_REGEXP replaces DOMPurify's matcher. Keep its standard schemes
+  // and distinguish relative paths using the full URI scheme syntax, including digits.
+  const standardSchemes = '(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix';
+  const configuredSchemes = assertWebappAllowedLinkSchemes(schemes).map(scheme => scheme.replace(/[+.]/g, '\\$&'));
+  return new RegExp(`^(?:(?:${[standardSchemes, ...configuredSchemes].join('|')}):|(?![a-z][a-z0-9+.-]*:))`, 'i');
+}
+
+const defaultMarkdownUriMatcher = markdownUriMatcher();
+
 // A record's body as it reads in a detail view.
-function detailBody(markdown: string, opts: RenderOptions, baseFile: string): HTMLElement {
-  const body = renderContent(markdown, opts, baseFile);
+function detailBody(markdown: string, opts: RenderOptions, baseFile: string, style?: MarkdownStyle): HTMLElement {
+  const body = renderContent(markdown, opts, baseFile, style);
   body.classList.add('detail-body');
   return body;
 }
@@ -409,7 +423,7 @@ function renderReference(type: 'project' | 'action' | 'entry', id: string, opts:
 
 // `baseFile` is the root-relative path of the file the markdown came from;
 // relative links are resolved against it and opened in-app as assets.
-function renderContent(markdown: string, opts: RenderOptions, baseFile?: string): HTMLElement {
+function renderContent(markdown: string, opts: RenderOptions, baseFile?: string, style: MarkdownStyle = 'document'): HTMLElement {
   const renderer = new Renderer();
   const renderText = renderer.text.bind(renderer);
   const renderLink = renderer.link.bind(renderer);
@@ -428,7 +442,7 @@ function renderContent(markdown: string, opts: RenderOptions, baseFile?: string)
     return /\]\(\s*<?\\#/.test(token.raw) ? html.replace('href="#', 'href="&#35;') : html;
   };
   renderer.text = (token) => token.type === 'escape' && token.text === '#' ? '&#35;' : renderText(token);
-  const rawHtml = markdownParser.parse(markdown, { async: false, renderer });
+  const rawHtml = markdownParser.parse(markdown, { async: false, renderer, breaks: style === 'comment' });
   // Markdown escapes and HTML entities can display a hash without spelling a
   // reference in the source. Keep those hashes literal through linkification.
   let literalHash = `\uE000aside-literal-${Math.random().toString(36).slice(2)}\uE001`;
@@ -438,10 +452,16 @@ function renderContent(markdown: string, opts: RenderOptions, baseFile?: string)
   // No data-* attributes: content quoting the app's own markup must not
   // inject nodes the flow's [data-entry-id] anchor and jump queries would find.
   const template = document.createElement('template');
+  let allowedUris = defaultMarkdownUriMatcher;
+  if (opts.allowedLinkSchemes?.length) {
+    try { allowedUris = markdownUriMatcher(opts.allowedLinkSchemes); }
+    catch { /* A malformed list leaves only standard schemes enabled. */ }
+  }
   template.innerHTML = DOMPurify.sanitize(protectedHtml, {
     // Authored CSS can inspect private metadata elsewhere in the app DOM and
     // disclose matching values through network requests, without any scripts.
     ALLOW_DATA_ATTR: false, ADD_TAGS: ['iframe'], FORBID_TAGS: ['style'], FORBID_ATTR: ['srcdoc', 'style'],
+    ALLOWED_URI_REGEXP: allowedUris,
   });
   // Process in inert template content: no authored iframe is mounted before
   // its URL is resolved and its privileges are replaced by app-owned defaults.
@@ -753,7 +773,7 @@ export function renderEntry(
     body.appendChild(tagRow);
   }
 
-  const content = renderContent(entry.content, opts, weekFilePath(entry.weekFile));
+  const content = renderContent(entry.content, opts, weekFilePath(entry.weekFile), 'comment');
   content.classList.add('entry-content');
   if (!projectIds.length && !actionIds.length) {
     const first = firstEntryContent(content);
@@ -1579,7 +1599,7 @@ export function renderEntryDetail(entry: Entry, opts: RenderOptions, rel?: Entit
     bindDisplay(title.querySelector<HTMLElement>('.entity-title-label')!, opts, (node, current) => setDisplayText(node, current.resolveName('entry', entry.meta.created)));
     container.appendChild(title);
   }
-  container.appendChild(detailBody(entry.content, opts, weekFilePath(entry.weekFile)));
+  container.appendChild(detailBody(entry.content, opts, weekFilePath(entry.weekFile), 'comment'));
   if (rel) container.appendChild(renderRelatedSections(rel, opts));
   return container;
 }

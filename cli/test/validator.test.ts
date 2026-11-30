@@ -208,8 +208,11 @@ describe('validate', () => {
     expect(check?.details).toEqual(expect.arrayContaining([expect.stringContaining('references missing action 2026-05-05-test-action')]));
   });
 
-  it('detects missing project file', () => {
+  it('detects a missing project file referenced in a block list', () => {
     writeValidDataset(tmpDir);
+    const weeklyFile = join(tmpDir, 'notes', '2026', '2026-05-04.md');
+    const source = readFileSync(weeklyFile, 'utf8');
+    writeFileSync(weeklyFile, source.replace('projects: [2026-05-05-test-project]', 'projects:\n  - 2026-05-05-test-project'));
     rmSync(join(tmpDir, 'projects', '2026', '2026-05-05-test-project.md'));
     const result = validate(tmpDir);
     expect(result.passed).toBe(false);
@@ -733,56 +736,29 @@ A test project.
     expect(check?.details?.some((d) => d.includes('references itself'))).toBe(true);
   });
 
-  it('does not flag a block-style related_projects as an empty field', () => {
+  it.each(['  ', ''])('accepts populated related_projects with list indentation %j', indent => {
     writeValidDataset(tmpDir);
-    // `related_projects:` on its own line is a block-sequence parent, not an
-    // empty field — its value is the indented items below it.
-    writeFileSync(
-      join(tmpDir, 'projects', '2026', '2026-05-05-test-project.md'),
-      `---
-name: Test Project
-created: 2026-05-05T14:00
-related_projects:
-  - project: 2026-05-05-test-project-b
-    description: A sibling project
----
-
-A test project.
-`,
-    );
-    writeFileSync(
-      join(tmpDir, 'projects', '2026', '2026-05-05-test-project-b.md'),
-      `---
-name: Test Project B
-created: 2026-05-05T14:00
----
-
-A sibling.
-`,
-    );
-    const result = validate(tmpDir);
-    const check = result.checks.find((c) => c.name === 'No empty fields in project front matter');
-    expect(check?.passed).toBe(true);
+    const file = join(tmpDir, 'projects', '2026', '2026-05-05-test-project.md');
+    const before = readFileSync(file, 'utf8');
+    writeFileSync(file, before.replace('created: 2026-05-05T14:00',
+      'created: 2026-05-05T14:00\nrelated_projects:\n' +
+      indent + '- project: 2026-05-05-sibling\n' + indent + '  description: Sibling project'));
+    writeFileSync(join(tmpDir, 'projects', '2026', '2026-05-05-sibling.md'),
+      '---\nname: Sibling\ncreated: 2026-05-05T14:00\n---\n');
+    const index = join(tmpDir, 'projects', '2026', 'index.yaml');
+    writeFileSync(index, readFileSync(index, 'utf8') + '- id: 2026-05-05-sibling\n  description: Sibling\n');
+    expect(validate(tmpDir).checks.filter(check => !check.passed)).toEqual([]);
   });
 
-  it('still flags a bare key with no block beneath it as empty', () => {
-    writeValidDataset(tmpDir);
-    writeFileSync(
-      join(tmpDir, 'projects', '2026', '2026-05-05-test-project.md'),
-      `---
-name: Test Project
-created: 2026-05-05T14:00
-related_projects:
----
-
-A test project.
-`,
-    );
-    const result = validate(tmpDir);
-    const check = result.checks.find((c) => c.name === 'No empty fields in project front matter');
-    expect(check?.passed).toBe(false);
-    expect(check?.details?.some((d) => d.includes('related_projects'))).toBe(true);
-  });
+  it.each(['related_projects:', 'related_projects: []', '"related_projects": null'])(
+    'accepts absent optional relationships spelled as %s', field => {
+      writeValidDataset(tmpDir);
+      const file = join(tmpDir, 'projects', '2026', '2026-05-05-test-project.md');
+      const before = readFileSync(file, 'utf8');
+      writeFileSync(file, before.replace('created: 2026-05-05T14:00', 'created: 2026-05-05T14:00\n' + field));
+      expect(validate(tmpDir).checks.filter(check => !check.passed)).toEqual([]);
+    },
+  );
 
   // --- Format checks ---
 
@@ -1145,7 +1121,14 @@ Content.
     expect(check?.details?.some((d) => d.includes('week_start'))).toBe(true);
   });
 
-  it('detects empty fields in entry metadata', () => {
+  it.each([
+    ['an empty inline list', 'projects: []'],
+    ['an empty multiline list', 'projects:\n  []'],
+    ['an empty field with a comment', 'projects: # No tags'],
+    ['a quoted field with explicit null', '"projects": null'],
+    ['an unquoted custom key', 'custom: {flag: true, empty: null}'],
+    ['a quoted custom key', '"custom": {flag: true, empty: null}'],
+  ])('accepts %s in entry metadata', (_description, projects) => {
     writeValidDataset(tmpDir);
     writeFileSync(
       join(tmpDir, 'notes', '2026', '2026-05-04.md'),
@@ -1158,20 +1141,25 @@ week_end: 2026-05-10
 ---
 \`\`\`entry
 created: 2026-05-05T14:00
-projects: []
+${projects}
 actions: [2026-05-05-test-action]
 \`\`\`
 
-Empty projects list should be omitted.
+Entry with no projects.
 `,
     );
     const result = validate(tmpDir);
-    const check = result.checks.find((c) => c.name === 'No empty fields in entry metadata');
-    expect(check?.passed).toBe(false);
-    expect(check?.details?.some((d) => d.includes('projects: []'))).toBe(true);
+    expect(result.checks.filter(check => !check.passed)).toEqual([]);
   });
 
-  it('detects multi-line list syntax in entry metadata', () => {
+  it.each([
+    ['inline flow', ' [tag-id]'],
+    ['multiline flow', ' [\n  tag-id\n  ]'],
+    ['wrapped flow', '\n  [\n    tag-id\n  ]'],
+    ['block', '\n  - tag-id'],
+    ['indentless block', '\n- tag-id'],
+    ['commented block', ' # Tags\n  - tag-id'],
+  ])('accepts %s entry tag lists', (_description, layout) => {
     writeValidDataset(tmpDir);
     writeFileSync(
       join(tmpDir, 'notes', '2026', '2026-05-04.md'),
@@ -1184,17 +1172,14 @@ week_end: 2026-05-10
 ---
 \`\`\`entry
 created: 2026-05-05T14:00
-projects:
-  - 2026-05-05-test-project
-actions: [2026-05-05-test-action]
+projects:${layout.replace('tag-id', '2026-05-05-test-project')}
+actions:${layout.replace('tag-id', '2026-05-05-test-action')}
 \`\`\`
 
-Multi-line list should be inline.
+Entry with project and action tags.
 `,
     );
-    const result = validate(tmpDir);
-    const check = result.checks.find((c) => c.name === 'Entry metadata uses inline YAML list syntax');
-    expect(check?.passed).toBe(false);
+    expect(validate(tmpDir).checks.filter((check) => !check.passed)).toEqual([]);
   });
 
   it('detects entity date code mismatch with earliest entry', () => {

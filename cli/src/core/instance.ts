@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { parseConfig, parseInstanceRecord } from './parser.js';
-import { readManagedText } from './managed-path.js';
+import { readManagedText, type ManagedReadOptions } from './managed-path.js';
 import type { Manifest, AsideConfig, ParseResult, ParseIssue, InstanceRecord } from './types.js';
 import { errorMessage } from './error.js';
 
@@ -40,10 +40,10 @@ export function emptyManifest(): Manifest {
 // Read a directory's manifest with its parse issues, best-effort. An absent file
 // yields the empty manifest; read failures also report the original cause and
 // recovery. The one manifest reader; both `readManifest` and the Store use it.
-export function readInstanceRecordResult(dir: string): ParseResult<InstanceRecord> {
+export function readInstanceRecordResult(dir: string, options?: ManagedReadOptions): ParseResult<InstanceRecord> {
   const path = resolve(dir, MANIFEST_FILE);
   try {
-    return parseInstanceRecord(readManagedText(dir, path));
+    return parseInstanceRecord(readManagedText(dir, path, options));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { value: { manifest: emptyManifest(), body: '' }, issues: [] };
     return { value: { manifest: emptyManifest(), body: '' }, issues: [{

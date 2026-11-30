@@ -37,7 +37,8 @@ export function safeParseYaml(text: string, log: IssueLog): unknown {
   }
   try {
     return doc.toJS();
-  } catch {
+  } catch (error) {
+    log.error('invalid_yaml', (error as Error).message.split('\n')[0]);
     return undefined;
   }
 }
@@ -108,9 +109,8 @@ export function reqNumber(value: unknown, field: string, log: IssueLog, fallback
   return fallback;
 }
 
-// Tolerant list of strings. Accepts the canonical inline list, treats a bare
-// scalar as a single item (recording it), drops null/empty items, and returns
-// [] for an absent field.
+// Tolerant list of strings. Treats a bare scalar as a single item with a
+// diagnostic, drops null items, and returns [] for an absent field.
 export function asStringList(value: unknown, field: string, log: IssueLog): string[] {
   if (value == null) return [];
   if (!Array.isArray(value)) {

@@ -6,7 +6,7 @@ import { CALENDAR_NAME_RULE, isCalendarName } from '../core/calendar-name.js';
 import { assertRecurrence } from '../core/recurrence.js';
 import { isCalendarDate, isWallMinute } from '../core/scheduling.js';
 import { parseLocationHandle, LOCATION_HANDLE_RULE } from '../core/location-reference.js';
-import { assertWebappSidebar } from '../core/webapp-config.js';
+import { assertWebappAllowedLinkSchemes, assertWebappSidebar } from '../core/webapp-config.js';
 import { assertAutomationEdits } from '../core/automation-edits.js';
 
 const calendarNameSchema = z.string().refine(isCalendarName, CALENDAR_NAME_RULE);
@@ -128,12 +128,16 @@ export const TOOL_SCHEMAS = {
       tutorial: z.boolean().optional(),
     }).strict(),
   update_instance: z.object({
+    name: z.string().refine(value => value.trim().length > 0, 'Expected nonblank text.').optional(),
+    description: z.string().refine(value => value.trim().length > 0, 'Expected nonblank text.').optional(),
     webapp: z.object({
       sidebar: z.array(z.unknown()).superRefine(asserting(assertWebappSidebar)).optional(),
+      allowedLinkSchemes: z.array(z.string()).superRefine(asserting(assertWebappAllowedLinkSchemes)).optional(),
     }).strict().optional(),
     automations: automationsSchema.nullable().optional(),
     automationEdits: automationEditsSchema,
     body: z.string().optional(),
+    body_file: bodyFileSchema,
     scheduledEventTitlePrefix: z.string().nullable().optional(),
     doneEventTitlePrefix: z.string().nullable().optional(),
   }).strict(),

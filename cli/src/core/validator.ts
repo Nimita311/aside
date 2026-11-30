@@ -14,7 +14,7 @@ import type {
   IndexItem,
   WeeklyValue,
 } from './types.js';
-import { extractEntryBlocks, parseEntryBlock, splitFrontMatter } from './parser.js';
+import { extractEntryBlocks, parseEntryBlock } from './parser.js';
 import { isAsideDir, MANIFEST_FILE, readManifestResult } from './instance.js';
 import { readInstanceData } from './reader.js';
 import type { InstanceFile, InstanceData } from './reader.js';
@@ -27,10 +27,8 @@ import { errorMessage } from './error.js';
 
 // The validator reads the instance through the same `readInstanceData` the MCP
 // Store uses, so the two can never disagree about which files count or what a
-// missing index means. Structural reads use the parsed `value`/`issues`, while the
-// style lints inspect the raw `content` for formatting the parser normalizes
-// away (bare keys, empty fields, list syntax). Artifact references resolve only
-// the supporting files selected by an inline handle or implicit file content.
+// missing index means. Validation uses the parsed values and diagnostics. Artifact references
+// resolve the supporting files selected by an inline handle or implicit content.
 
 type WeekFile = InstanceFile<WeeklyValue>;
 type ProjFile = InstanceFile<Project>;
@@ -43,54 +41,12 @@ function isMonday(dateStr: string): boolean {
   return !isNaN(d.getTime()) && d.getDay() === 1;
 }
 
-// Raw front-matter lines, for the style lints that inspect formatting the
-// parser normalizes away (e.g. dangling empty keys). Uses the shared splitter,
-// so the lints scan exactly the region the parser reads. Structural reads go
-// through the shared parser instead — see the checks below.
-function frontMatterLines(content: string): string[] {
-  const { yaml } = splitFrontMatter(content);
-  return yaml ? yaml.split('\n') : [];
-}
-
-// Top-level front-matter keys written with no value (`key:` / `key: `). The
-// parser silently treats these as absent, so detecting them is a style lint on
-// the raw text. A bare `key:` followed by an indented block (a block sequence
-// or mapping, e.g. `related_projects:` with items beneath it) is NOT empty —
-// its value is on the following lines — so we only flag keys with nothing under
-// them.
-function emptyFrontMatterKeys(content: string): string[] {
-  const keys: string[] = [];
-  const lines = frontMatterLines(content);
-  for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(/^([\w-]+):\s*$/);
-    if (!m) continue;
-    let j = i + 1;
-    while (j < lines.length && lines[j].trim() === '') j++; // blank lines may precede block children
-    if (j < lines.length && /^\s+\S/.test(lines[j])) continue; // has block children
-    keys.push(m[1]);
-  }
-  return keys;
-}
-
 // The required-field checks below derive "what's missing" from the parser's
 // own issues, so they cannot drift from how the Store actually reads a file.
 function missingFields(issues: ParseIssue[], fields: string[]): string[] {
   return issues
     .filter((i) => i.code === 'missing_field' && i.field != null && fields.includes(i.field))
     .map((i) => i.field!);
-}
-
-// Visit every line of every entry's metadata block, labelled by file and
-// 1-based entry position — the scan the raw-text entry lints share.
-function eachEntryMetaLine(weeks: WeekFile[], visit: (line: string, at: string) => void): void {
-  for (const wf of weeks) {
-    const blocks = extractEntryBlocks(wf.content);
-    for (let i = 0; i < blocks.length; i++) {
-      for (const line of blocks[i].trim().split('\n')) {
-        visit(line, `${wf.name} entry ${i + 1}`);
-      }
-    }
-  }
 }
 
 function checkRecurrence(actions: ActFile[]): CheckResult {
@@ -117,29 +73,6 @@ function checkActionLocations(actions: ActFile[]): CheckResult {
 }
 
 // --- Format checks ---
-
-function checkInlineListSyntax(weeks: WeekFile[]): CheckResult {
-  const issues: string[] = [];
-  eachEntryMetaLine(weeks, (line, at) => {
-    if (/^(projects|actions):\s*$/.test(line)) {
-      issues.push(`${at}: '${line.trim()}' (bare key)`);
-    }
-    if (/^\s+-\s/.test(line)) {
-      issues.push(`${at}: indented list item '${line.trim()}'`);
-    }
-  });
-  return { name: 'Entry metadata uses inline YAML list syntax', passed: issues.length === 0, details: issues };
-}
-
-function checkNoEmptyFields(weeks: WeekFile[]): CheckResult {
-  const issues: string[] = [];
-  eachEntryMetaLine(weeks, (line, at) => {
-    if (/^\w+:\s*\[\]\s*$/.test(line) || /^(\w+):\s*$/.test(line)) {
-      issues.push(`${at}: '${line.trim()}'`);
-    }
-  });
-  return { name: 'No empty fields in entry metadata', passed: issues.length === 0, details: issues };
-}
 
 function checkCreatedFormat(weeks: WeekFile[]): CheckResult {
   const issues: string[] = [];
@@ -527,17 +460,6 @@ function checkRequiredEntityFields(files: NamedFile[], plural: string): CheckRes
   return { name: `${plural} have required fields (name, created)`, passed: issues.length === 0, details: issues };
 }
 
-// Style lint on the raw front matter, shared by named entities.
-function checkNoEmptyEntityFields(files: NamedFile[], entity: string): CheckResult {
-  const issues: string[] = [];
-  for (const f of files) {
-    for (const key of emptyFrontMatterKeys(f.content)) {
-      issues.push(`${f.name}: empty field '${key}'`);
-    }
-  }
-  return { name: `No empty fields in ${entity} front matter`, passed: issues.length === 0, details: issues };
-}
-
 // One rule governs every index, because every entity carries a minute-precision
 // `created` timestamp: list entities newest-first by `created`. The only per-type
 // difference is how an index id maps to that timestamp — a note's id IS its
@@ -566,18 +488,6 @@ function checkIndexCreatedOrder(
     }
   }
   return { name: `${entityType} index in reverse chronological order`, passed: issues.length === 0, details: issues };
-}
-
-function checkValidEntryMetaFields(weeks: WeekFile[]): CheckResult {
-  const validFields = new Set(['created', 'projects', 'actions']);
-  const issues: string[] = [];
-  eachEntryMetaLine(weeks, (line, at) => {
-    const m = line.match(/^(\w+):/);
-    if (m && !validFields.has(m[1])) {
-      issues.push(`${at}: unknown field '${m[1]}'`);
-    }
-  });
-  return { name: 'Entry metadata uses only valid fields', passed: issues.length === 0, details: issues };
 }
 
 // Surfaces everything the shared parser flagged while reading each file, so the
@@ -665,11 +575,6 @@ export function validate(dataDir: string): ValidationResult {
 
   const checks: CheckResult[] = [
     manifest.check,
-    checkInlineListSyntax(weeks),
-    checkNoEmptyFields(weeks),
-    checkNoEmptyEntityFields(actions, 'action'),
-    checkNoEmptyEntityFields(projects, 'project'),
-    checkNoEmptyEntityFields(artifacts, 'artifact'),
     checkRequiredEntityFields(actions, 'Actions'),
     checkScheduling(actions),
     checkActionLocations(actions),
@@ -689,7 +594,6 @@ export function validate(dataDir: string): ValidationResult {
     checkArtifactAttachments(dataDir, artifacts),
     checkArtifactReferences(dataDir, data),
     checkReverseChronological(weeks),
-    checkValidEntryMetaFields(weeks),
     checkReferencedExist(allEntries, actionIds, 'actions'),
     checkReferencedExist(allEntries, projectIds, 'projects'),
     checkActionsReferenced(actions, referencedActions),

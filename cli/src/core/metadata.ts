@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
-import { isAlias, isMap, isNode, isPair, isSeq, parseDocument, visit, type Alias, type Document, type Node, type Pair, type YAMLMap } from 'yaml';
+import { renderYaml } from './yaml.js';
+import { isAlias, isMap, isNode, isPair, isSeq, Pair, parseDocument, visit, type Alias, type Document, type Node, type YAMLMap } from 'yaml';
 
 // A record split for an in-place metadata edit: opening fence, YAML, closing
 // fence, and the rest, each kept byte for byte.
@@ -63,7 +64,7 @@ export function cloneMetadataNode(target: unknown, document: Document, context: 
 // silently change along with the field being edited.
 export type MetadataField = string | readonly string[];
 
-export function mergeMetadata(source: string, canonical: string, fields: readonly MetadataField[], context: string, entryFence = false): string {
+export function mergeMetadata(source: string, canonical: string, fields: readonly MetadataField[], context: string, pruneEmptyMaps = false): string {
   const document = parseMetadata(source, context);
   const desired = parseMetadata(canonical, 'generated metadata');
   // YAML mapping keys may themselves be aliases. String-key Document methods
@@ -126,23 +127,43 @@ export function mergeMetadata(source: string, canonical: string, fields: readonl
       replacement.commentBefore = old.commentBefore;
       replacement.spaceBefore = old.spaceBefore;
     }
-    if (pair) pair.value = replacement;
-    else if (edit.parent) edit.parent.set(edit.path[edit.path.length - 1], replacement);
-    else document.setIn(edit.path, replacement);
+    if (pair) {
+      pair.value = replacement;
+      continue;
+    }
+    const parentPath = edit.path.slice(0, -1);
+    const parent = edit.parent ?? locate(edit.path).parent;
+    const canonicalParent = parentPath.length ? desired.getIn(parentPath, true) : desired.contents;
+    if (!parent || !isMap(canonicalParent)) {
+      document.setIn(edit.path, replacement);
+      continue;
+    }
+    // Insert before the next canonical sibling without moving existing pairs.
+    const key = edit.path[edit.path.length - 1];
+    const keys = canonicalParent.items.map(item => metadataValue(item.key, desired));
+    const position = keys.indexOf(key);
+    const later = keys.slice(position + 1);
+    const before = parent.items.findIndex(item => later.includes(metadataValue(item.key, document)));
+    const newKey = cloneMetadataNode(canonicalParent.items[position].key, desired, 'generated metadata');
+    parent.items.splice(before < 0 ? parent.items.length : before, 0, new Pair(newKey, replacement));
   }
-  if (entryFence) {
-    // The entry parser ends metadata at any literal triple-backtick, including
-    // inside a YAML string. Keep unusual IDs and extension values representable.
-    visit(document, { Scalar: (_key, node) => {
-      if (typeof node.value === 'string' && node.value.includes('```')) node.type = 'QUOTE_DOUBLE';
-    } });
+  if (pruneEmptyMaps) for (const edit of changed) {
+    if (edit.exists) continue;
+    for (let length = edit.path.length - 1; length > 0; length--) {
+      const {parent, pair} = locate(edit.path.slice(0, length));
+      if (!parent || !pair || !isMap(pair.value) || pair.value.items.length || pair.value.anchor || pair.value.tag || pair.value.comment || pair.value.commentBefore) break;
+      if (isNode(pair.key) && (pair.key.comment || pair.key.commentBefore || ('anchor' in pair.key && pair.key.anchor))) break;
+      parent.items.splice(parent.items.indexOf(pair), 1);
+    }
   }
-  // Keep the serializer's newlines: a retained |+ scalar can own all of them.
-  // The caller supplies its enclosing fence separator independently.
-  const rendered = document.toString();
-  const yaml = entryFence ? rendered.replace(/```/g, '\\u0060\\u0060\\u0060') : rendered;
+  const yaml = renderYaml(document);
   // Also detect aliases inside retained managed nodes whose anchors disappeared.
   // Failing before persistence is preferable to saving an unreadable document.
-  parseMetadata(yaml, context);
+  const saved = parseMetadata(yaml, context);
+  // The caller supplies the enclosing fence separator. Keep a final newline
+  // when it belongs to a retained block scalar.
+  const withoutFinalNewline = yaml.slice(0, -1);
+  const options = {mapAsMap: true} as const;
+  if (isDeepStrictEqual(saved.toJS(options), parseMetadata(withoutFinalNewline, context).toJS(options))) return withoutFinalNewline;
   return yaml;
 }

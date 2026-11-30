@@ -28,10 +28,11 @@ describe('GraphQL installation status collector', () => {
     out.mockClear(); runner.mockClear();
     const result = await collectSystemInstallation({context: context()});
     expect(result.checkout).toBe(cli.data.checkout);
+    const daemonLabel = (label: string) => label === 'aside on PATH' ? 'aside on daemon PATH' : label;
     expect(result.information).toEqual(cli.data.information.flatMap((section: {name: string; fields?: Record<string, unknown>}) =>
-      Object.entries(section.fields ?? {}).map(([name, value]) => ({group: section.name, name, value: value == null ? null : String(value)}))));
-    expect(result.checks).toEqual(cli.checks.map((check: {problems?: string[]; fixes?: string[]}) =>
-      ({...check, problems: check.problems ?? [], fixes: check.fixes ?? []})));
+      Object.entries(section.fields ?? {}).map(([name, value]) => ({group: section.name, name: daemonLabel(name), value: value == null ? null : String(value)}))));
+    expect(result.checks).toEqual(cli.checks.map((check: {label: string; problems?: string[]; fixes?: string[]}) =>
+      ({...check, label: daemonLabel(check.label), problems: check.problems ?? [], fixes: check.fixes ?? []})));
     expect(result.agents).toEqual([
       {name: 'claude', path: 'claude', claude: cli.data.agents.claude, codex: null},
       {name: 'codex', path: 'codex', claude: null, codex: cli.data.agents.codex},

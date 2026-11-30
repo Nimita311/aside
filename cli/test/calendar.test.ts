@@ -964,7 +964,7 @@ describe('CalSync reverse reconcile', () => {
     const c = client({ ...FULL, ...SWEPT, ...got({ start: '2026-05-15T14:00', end: '2026-05-15T14:30' }) });
     const sync = new CalSync(c, INSTANCE, new Store(dir));
     await reconcileInSession(sync, [scheduled]);
-    expect(readActionFile(dir, ID)).toContain('scheduled: "2026-05-15T14:00"');
+    expect(parser.parseActionFile(readActionFile(dir, ID)).value.frontMatter.scheduled).toBe('2026-05-15T14:00');
     expect(sync.changesSinceStart()).toEqual([{ id: ID, summary: 'rescheduled 2026-05-15T10:00 -> 2026-05-15T14:00' }]);
   });
 
@@ -978,7 +978,7 @@ describe('CalSync reverse reconcile', () => {
     ] } } }, { recordTo: rec });
     const sync = new CalSync(c, INSTANCE, new Store(dir));
     await sync.reconcile([scheduled]); // single cold pass
-    expect(readActionFile(dir, ID)).toContain('scheduled: "2026-05-15T14:00"');
+    expect(parser.parseActionFile(readActionFile(dir, ID)).value.frontMatter.scheduled).toBe('2026-05-15T14:00');
     expect(sync.changesSinceStart()).toEqual([{ id: ID, summary: 'rescheduled 2026-05-15T10:00 -> 2026-05-15T14:00' }]);
     expect(readRequests(rec).some((r) => r.cmd === 'get-events')).toBe(false); // diffed from the sweep
   });
@@ -999,7 +999,7 @@ describe('CalSync reverse reconcile', () => {
     const sync = new CalSync(c, INSTANCE, new Store(dir));
     await reconcileInSession(sync, [scheduled]);
     const file = readActionFile(dir, ID);
-    expect(file).toContain('scheduled: "2026-05-15T14:00"');
+    expect(parser.parseActionFile(file).value.frontMatter.scheduled).toBe('2026-05-15T14:00');
     expect(file).toContain('duration: PT1H30M');
     expect(sync.changesSinceStart().map((c) => c.summary)).toEqual([
       'rescheduled 2026-05-15T10:00 -> 2026-05-15T14:00',
@@ -1068,7 +1068,7 @@ describe('CalSync reverse reconcile', () => {
     }, { recordTo: rec });
     const sync = new CalSync(c, INSTANCE, new Store(dir));
     await reconcileInSession(sync, [scheduled]);
-    expect(readActionFile(dir, ID)).toContain('scheduled: "2026-05-15T14:00"'); // rescheduled, not backlogged
+    expect(parser.parseActionFile(readActionFile(dir, ID)).value.frontMatter.scheduled).toBe('2026-05-15T14:00'); // rescheduled, not backlogged
     expect(readRequests(rec).some((r) => r.cmd === 'delete-event')).toBe(false);
     // Cache now points at ev-2: a follow-up forward sync updates it in place.
     await sync.syncActions([scheduled], [scheduled]);
@@ -1496,7 +1496,7 @@ describe('CalSync forward/reverse races & stale snapshots', () => {
     await warm;
     const file = readActionFile(dir, ID);
     expect(file).toContain('deadline:'); // the mid-query edit survives
-    expect(file).toContain('scheduled: "2026-05-15T14:00"'); // and the import applied
+    expect(parser.parseActionFile(file).value.frontMatter.scheduled).toBe('2026-05-15T14:00'); // and the import applied
   });
 });
 
@@ -1567,7 +1567,7 @@ describe('CalSync recurring events', () => {
     expect(sync.report()).toEqual([{ id: ID, reason: expect.stringContaining('recurring') }]);
     expect(sync.status(ID)?.status).toBe('failed');
     await sync.reconcile([storeAction(store, ID)!]); // warm: recurrence gone -> import
-    expect(readActionFile(dir, ID)).toContain('scheduled: "2026-05-15T14:00"');
+    expect(parser.parseActionFile(readActionFile(dir, ID)).value.frontMatter.scheduled).toBe('2026-05-15T14:00');
     expect(sync.report()).toEqual([]);
     expect(sync.status(ID)).toEqual({ id: ID, status: 'synced', eventId: 'ev-r' });
   });

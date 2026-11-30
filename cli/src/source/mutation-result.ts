@@ -23,14 +23,14 @@ export interface MutationResult {
   failures: MutationFailure[];
   recovery?: string;
 }
-interface Journal { changes: MutationChange[]; failures: MutationFailure[]; beforeWrite?: () => void }
+interface Journal { changes: Map<string, MutationChange>; failures: MutationFailure[]; beforeWrite?: () => void }
 const journals = new WeakMap<object, Journal>();
 const recovery = 'Read the reported records and files before retrying. Preserve saved changes and retry only the incomplete steps; do not repeat a create that already saved its record.';
 
 function snapshot(journal: Journal, failed = false): MutationResult {
   return {
-    status: journal.failures.length || failed ? journal.changes.length ? 'PARTIAL' : 'FAILED' : 'SUCCEEDED',
-    changes: structuredClone(journal.changes), failures: structuredClone(journal.failures),
+    status: journal.failures.length || failed ? journal.changes.size ? 'PARTIAL' : 'FAILED' : 'SUCCEEDED',
+    changes: structuredClone([...journal.changes.values()]), failures: structuredClone(journal.failures),
     ...(journal.failures.length || failed ? { recovery } : {}),
   };
 }
@@ -64,10 +64,12 @@ export function trackOwnedMutation<T>(owner: object, action: () => T): {value: T
 export function recordMutationChange(owner: object, change: MutationChange): void {
   const journal = journals.get(owner);
   if (!journal) return;
-  const existing = journal.changes.find(item => item.kind === change.kind && item.id === change.id && item.path === change.path && item.effect === change.effect);
+  const {kind, id, path, effect} = change;
+  const key = JSON.stringify({kind, id, path, effect});
+  const existing = journal.changes.get(key);
   if (existing) {
     if (change.fields) existing.fields = [...new Set([...(existing.fields ?? []), ...change.fields])];
-  } else journal.changes.push(structuredClone(change));
+  } else journal.changes.set(key, structuredClone(change));
 }
 
 export function recordMutationFailure(owner: object, failure: MutationFailure): void {
@@ -105,7 +107,7 @@ export function persistMutationWrite<T>(owner: object, change: MutationChange, w
 export function trackMutation<T>(owner: object, action: () => T): { value: T; result: MutationResult } {
   const existing = journals.get(owner);
   if (existing) return { value: action(), result: snapshot(existing) };
-  const journal: Journal = { changes: [], failures: [] };
+  const journal: Journal = { changes: new Map(), failures: [] };
   journals.set(owner, journal);
   try { return { value: action(), result: snapshot(journal) }; }
   catch (error) {

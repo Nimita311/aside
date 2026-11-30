@@ -44,10 +44,11 @@ Location: manifest [`config`](frontmatter.md#instance-manifest). Read effective 
 | `scheduledEventTitlePrefix` | `"▢ "` | Prefix before active event titles |
 | `doneEventTitlePrefix` | `"✓ "` | Prefix before completed event titles |
 | `webapp.sidebar` | No custom sections | Ordered sections and shortcuts |
+| `webapp.allowedLinkSchemes` | `[]` | Additional URL schemes in rendered Markdown and its inline HTML |
 
 | Item | Behavior |
 | --- | --- |
-| Title-prefix clearing | Empty string removes prefix; GraphQL null restores default. |
+| Title-prefix settings | An explicit string pins the prefix, including the current default or an empty string. GraphQL null restores inheritance. |
 | Sidebar sections | Ordered list of `{title?, items}`. |
 | Sidebar item | Optional `label`; exactly one of `timeline` or `entity`. |
 | Timeline target | Native smart target, literal search, Aside timeline URL, or exact query attachment handle. |
@@ -55,10 +56,14 @@ Location: manifest [`config`](frontmatter.md#instance-manifest). Read effective 
 | Built-ins | Entries and Overview exist independently of sidebar declarations. |
 | Sidebar update | Omit to preserve; `[]` clears; supplied list replaces after validation. |
 | Pin/unpin | Updates the same persisted declaration. |
+| Link scheme names | ASCII letter followed by ASCII letters, digits, `+`, `.`, or `-`. Exact, case-insensitive matching. |
+| Link scheme validation | `javascript` and `data` are rejected. An invalid list enables no additional schemes. |
+| Link scheme update | Omit to preserve. Supply a complete list to replace, or `[]` to clear. |
 
 ```yaml
 config:
   webapp:
+    allowedLinkSchemes: [issue-tracker]
     sidebar:
       - title: Focus
         items:
@@ -133,6 +138,7 @@ execution:
 | Relative daemon home | Resolve from launching client; propagate absolute path. |
 | Changed daemon environment | Restart daemon. |
 | Login job | One per user, including relocated state. |
+| Login job PATH | `aside daemon install` saves absolute entries from the invoking shell, followed by `~/.local/bin`, `/opt/homebrew/bin`, and `/usr/local/bin` when absent. Older jobs also get these fallbacks. Reinstall to capture changes to the shell’s PATH. |
 | Native resolution order | Per-service injection → per-service environment → injected shared binary → shared environment → bundled binary. |
 
 Semantic setup: Ollama 0.40+ and an explicitly installed embedding model.
@@ -198,6 +204,7 @@ Source: [system-config.ts](../cli/src/core/system-config.ts). Fixed operational 
 | Regex workers / waiting queue | 2 / 8 |
 | Regex pattern / execution / queue wait | 256 characters / 2 s / 5 s |
 | Regex snapshots | 100,000 records, 16 MiB/request, 64 MiB pooled UTF-8 |
+| Bulk Markdown replacement | 16,384 literal find characters or 256 regex characters, 64 KiB replacement, 16 MiB output, 1,000,000 matches per request |
 | Calendar debounce / retry | 2 s reconcile debounce/retry; 30 s sync retry |
 | Calendar lock / shutdown flush / helper | 15 s / 10 s / 30 s |
 | Geocoding helper / queue | 30 s / 16 waiting |

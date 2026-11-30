@@ -48,7 +48,25 @@ export function assertWebappSidebar(value: unknown): WebappSidebarSection[] {
   });
 }
 
+export function assertWebappAllowedLinkSchemes(value: unknown): string[] {
+  const path = 'webapp.allowedLinkSchemes';
+  if (!Array.isArray(value)) throw new Error(`${path} must be a list of URI scheme names.`);
+  return value.map((scheme, index) => {
+    if (typeof scheme !== 'string' || !/^[a-z][a-z0-9+.-]*$/i.test(scheme)) {
+      throw new Error(`${path}[${index}] must be a URI scheme name without a colon.`);
+    }
+    const normalized = scheme.toLowerCase();
+    if (normalized === 'javascript' || normalized === 'data') {
+      throw new Error(`${path}[${index}] cannot be javascript or data.`);
+    }
+    return normalized;
+  });
+}
+
 export function assertWebappSettings(value: unknown): WebappConfig {
-  const settings = object(value, 'webapp', ['sidebar']);
-  return settings.sidebar === undefined ? {} : { sidebar: assertWebappSidebar(settings.sidebar) };
+  const settings = object(value, 'webapp', ['sidebar', 'allowedLinkSchemes']);
+  const parsed: WebappConfig = {};
+  if (settings.sidebar !== undefined) parsed.sidebar = assertWebappSidebar(settings.sidebar);
+  if (settings.allowedLinkSchemes !== undefined) parsed.allowedLinkSchemes = assertWebappAllowedLinkSchemes(settings.allowedLinkSchemes);
+  return parsed;
 }

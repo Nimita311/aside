@@ -5,9 +5,7 @@ import {assertManagedPath, readManagedText} from '../core/managed-path.js';
 import {writeFileCrashSafe} from '../storage/atomic-file.js';
 
 // Prepend an item to a year index (reverse chronological — newest first),
-// creating the file if absent. `id` is quoted only when YAML needs it, so slug
-// ids stay bare and timestamp ids (which contain a colon) get quoted. The caller
-// passes the final description (already single-line and truncated as needed).
+// creating the file if absent. The caller supplies the final single-line description.
 export function prependIndex(indexPath: string, id: string, description: string, managedRoot: string): void {
   indexPath = assertManagedPath(managedRoot, indexPath, 'file', true);
   let existing = existsSync(indexPath) ? readManagedText(managedRoot, indexPath) : '';
@@ -22,7 +20,8 @@ export function prependIndex(indexPath: string, id: string, description: string,
       doc = parseDocument(existing);
     }
   }
-  const quote = !doc.errors.length && doc.directives?.yaml.version === '1.1' ? JSON.stringify : yamlQuote;
+  const version = doc.directives?.yaml.version;
+  const quote = (value: string) => yamlQuote(value, {version});
   const entry = `- id: ${quote(id)}\n  description: ${quote(description)}\n`;
   let updated = entry + existing;
   if (!doc.errors.length) {
@@ -31,7 +30,7 @@ export function prependIndex(indexPath: string, id: string, description: string,
       if (sequence.flow) {
         const start = sequence.range[0] + 1;
         const separator = sequence.items.length ? `,${/\s/.test(existing[start]) ? '' : ' '}` : '';
-        const item = `{id: ${JSON.stringify(id)}, description: ${JSON.stringify(description)}}`;
+        const item = `{id: ${yamlQuote(id, {flow: true, version})}, description: ${yamlQuote(description, {flow: true, version})}}`;
         updated = `${existing.slice(0, start)}${item}${separator}${existing.slice(start)}`;
       } else {
         const start = sequence.range[0];
@@ -69,8 +68,7 @@ export function updateIndexDescription(indexPath: string, id: string, descriptio
     const node = item.get('description', true);
     // Flow mappings reserve commas, and YAML 1.1 treats words such as "yes" as
     // booleans. Quoted strings retain their value in either context.
-    const quotedDescription = item.flow || doc.directives?.yaml.version === '1.1'
-      ? JSON.stringify(description) : yamlQuote(description);
+    const quotedDescription = yamlQuote(description, {flow: item.flow, version: doc.directives?.yaml.version});
     let updated: string;
     if (node === undefined && item.range) {
       const end = item.range[1];

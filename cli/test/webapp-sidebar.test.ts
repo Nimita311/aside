@@ -122,4 +122,35 @@ describe('instance-owned sidebar declarations', () => {
     expect((await mutate({ settings: { webapp: { sidebar: [] } } })).errors).toBeUndefined();
     expect((await read()).data).toMatchObject({ activeInstance: { settings: { webapp: { sidebar: [] } } } });
   });
+
+  it('round-trips the GraphQL link scheme allowlist independently of other settings', async () => {
+    const file = fixture('---\nid: sidebar-settings\nconfig: {webapp: {appearance: {accent: teal}}}\n---\n\nInstructions.\n');
+    const selection = 'settings { webapp { allowedLinkSchemes } }';
+    const read = () => executeGraphQL(store!, 'query', { document: `{ activeInstance { ${selection} } }` });
+    const mutate = (input: Record<string, unknown>) => executeGraphQL(store!, 'mutation', {
+      document: `mutation($input: UpdateInstanceInput!) { updateInstance(input: $input) { error instance { ${selection} } } }`, variables: { input },
+    }, { mutate: (operation, args) => { expect(operation).toBe('update_instance'); handleUpdateInstance(store!, args); return {}; } });
+
+    expect((await read()).data).toMatchObject({ activeInstance: { settings: { webapp: { allowedLinkSchemes: [] } } } });
+    const updated = await mutate({ settings: { webapp: { sidebar, allowedLinkSchemes: ['ISSUE-TRACKER', 'my-app'] } } });
+    expect(updated.errors).toBeUndefined();
+    expect(updated.data).toMatchObject({ updateInstance: { error: null, instance: { settings: { webapp: { allowedLinkSchemes: ['issue-tracker', 'my-app'] } } } } });
+    expect(metadata(file).config.webapp).toEqual({ sidebar, allowedLinkSchemes: ['issue-tracker', 'my-app'], appearance: { accent: 'teal' } });
+
+    const before = readFileSync(file, 'utf8');
+    for (const invalid of [null, ['issue-tracker:'], ['javascript'], ['DATA'], [null]]) {
+      const rejected = await mutate({ body: 'Must not save.', settings: { webapp: { sidebar: [], allowedLinkSchemes: invalid } } });
+      expect(rejected.errors).toHaveLength(1);
+      expect(rejected.extensions!.mutations).toEqual([]);
+      expect(readFileSync(file, 'utf8')).toBe(before);
+    }
+
+    expect((await mutate({ settings: { webapp: { sidebar: [] } } })).errors).toBeUndefined();
+    expect(metadata(file).config.webapp.allowedLinkSchemes).toEqual(['issue-tracker', 'my-app']);
+    expect((await mutate({ settings: { webapp: { allowedLinkSchemes: ['other-app'] } } })).errors).toBeUndefined();
+    expect(metadata(file).config.webapp.allowedLinkSchemes).toEqual(['other-app']);
+    expect((await mutate({ settings: { webapp: { allowedLinkSchemes: [] } } })).errors).toBeUndefined();
+    expect(metadata(file).config.webapp).toEqual({ sidebar: [], allowedLinkSchemes: [], appearance: { accent: 'teal' } });
+    expect((await read()).data).toMatchObject({ activeInstance: { settings: { webapp: { allowedLinkSchemes: [] } } } });
+  });
 });

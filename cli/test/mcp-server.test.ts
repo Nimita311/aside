@@ -106,6 +106,35 @@ const UPDATE_PROJECT = 'mutation($id: ID!, $input: UpdateProjectInput!) { update
 const CREATE_ARTIFACT = 'mutation($input: CreateArtifactInput!) { createArtifact(input: $input) { error artifact { id handle content { ... on Attachment { filename handle } } attachments { filename handle } } } }';
 const UPDATE_ARTIFACT = 'mutation($id: ID!, $input: UpdateArtifactInput!) { updateArtifact(id: $id, input: $input) { error artifact { id handle } } }';
 
+describe.skipIf(!existsSync(BUNDLE))('MCP daemon connectivity', () => {
+  it('reports a denied socket connection without launching a daemon', async () => {
+    const home = realpathSync(mkdtempSync('/tmp/aside-connect-'));
+    const preload = join(home, 'deny-connect.cjs');
+    const env = { ...process.env, ASIDE_DAEMON_HOME: home, NODE_OPTIONS: `--require=${preload}` };
+    const paths = daemonPaths(env);
+    writeFileSync(preload, `
+      const net = require('node:net');
+      net.connect = () => {
+        const socket = new net.Socket();
+        queueMicrotask(() => socket.emit('error', Object.assign(new Error('permission denied'), { code: 'EPERM' })));
+        return socket;
+      };
+    `);
+    const client = new McpClient(home, env);
+    try {
+      await client.handshake();
+      const reply = await client.call('query', { document: '{ instances { path } }' });
+      expect(reply.isError).toBe(true);
+      expect(reply.text).toContain(`Cannot connect to the aside daemon socket at ${paths.socket} (EPERM).`);
+      expect(reply.text).toContain('allowlist');
+      expect(existsSync(paths.log)).toBe(false);
+    } finally {
+      client.close();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
 describe.skipIf(!existsSync(BUNDLE))('MCP passive worktree discovery', () => {
   it('uses owner-observed families for unregistered candidates without activating them', async () => {
     const root = realpathSync(mkdtempSync('/tmp/aside-mcp-passive-worktrees-'));
@@ -399,6 +428,31 @@ describe.skipIf(!existsSync(BUNDLE))('MCP server (Markdown file inputs)', () => 
     expect((await client.mutate(UPDATE_ACTION, { id: actionId, input: { bodyFile: replacement } })).isError).toBe(false);
     expect((await client.mutate(UPDATE_PROJECT, { id: projectId, input: { bodyFile: replacement } })).isError).toBe(false);
     expect(await text([entryId], [projectId, newProjectId], [actionId, newActionId])).toEqual(Array(5).fill(replaced.trimEnd()));
+  });
+
+  it('updates instance instructions from a file using the shared body source rules', async () => {
+    const source = join(root, 'instance instructions.md');
+    const document = 'mutation($input: UpdateInstanceInput!) {updateInstance(input: $input) {error instance {id name body}}}';
+    const update = (input: Record<string, unknown>) => client.mutate(document, {input});
+    const instructions = '---\nheading: Café\n---\n\nReview the open projects.\n';
+    writeFileSync(source, instructions);
+
+    const updated = await update({bodyFile: source});
+    expect(updated.isError).toBe(false);
+    const instance = updated.data.updateInstance.instance;
+    expect(instance.body).toBe(instructions.trimEnd());
+    expect(updated.extensions.mutations[0].changes[0].fields).toEqual(['body']);
+
+    const conflicting = await update({body: '', bodyFile: source});
+    expect(conflicting.errors?.[0].message).toContain('Provide either body or bodyFile, not both');
+    const missing = await update({name: 'Rejected name', bodyFile: join(root, 'missing.md')});
+    expect(missing.errors?.[0].message).toContain('Cannot read body_file');
+    expect((await client.query('{activeInstance {id name body}}')).data.activeInstance).toEqual(instance);
+
+    writeFileSync(source, '');
+    const cleared = await update({bodyFile: source});
+    expect(cleared.isError).toBe(false);
+    expect(cleared.data.updateInstance.instance).toEqual({...instance, body: ''});
   });
 
   it('reports omitted capture content and simultaneous source fields instead of creating entities', async () => {

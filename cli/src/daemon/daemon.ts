@@ -15,9 +15,10 @@ import {InstancePathError, isAsideDir, shouldRetainKnownInstance} from '../core/
 import { withPrimaryInstances, withoutInstanceFamilies } from '../core/worktree.js';
 import { instanceFamilyKey } from '../core/catalogue.js';
 import { daemonPaths, ensureDirs, type DaemonPaths } from './paths.js';
+import { DaemonSocketError } from './socket-error.js';
 import { FileLock } from './filelock.js';
 import { Peer, RpcFailure, ERR_METHOD_NOT_FOUND, ERR_SHUTTING_DOWN } from './jsonrpc.js';
-import { InstanceHost, instanceKey } from './host.js';
+import { InstanceHost, instanceKey, type InstanceLoadOptions } from './host.js';
 import { InstanceRegistry } from '../mcp/instance-registry.js';
 import { InstanceSession } from '../mcp/instance-session.js';
 import { ownHello, type HelloResult, type Status, type StopResult, type KnownEditResult } from './protocol.js';
@@ -138,11 +139,16 @@ export class Daemon {
     this.refreshRegistrations();
     this.loadKnown();
     const server = net.createServer((socket) => this.accept(socket));
+    try {
+      await new Promise<void>((done, fail) => {
+        server.once('error', fail);
+        server.listen(this.paths.socket, () => { server.off('error', fail); done(); });
+      });
+    } catch (error) {
+      await this.shutdown();
+      throw new DaemonSocketError('bind', this.paths.socket, error);
+    }
     this.server = server;
-    await new Promise<void>((done, fail) => {
-      server.once('error', fail);
-      server.listen(this.paths.socket, () => done());
-    });
     try { chmodSync(this.paths.socket, 0o600); } catch {}
     log(`daemon listening (pid ${process.pid})`);
     // A daemon replacement restores the same origin so existing tabs can
@@ -304,7 +310,7 @@ export class Daemon {
         }, params.session.configIssues, params.session.discovery, params.session.cwd);
         const result = schemaRead
           ? await this.host.graphqlSchema(session, this.querySignals.get(peer)?.signal)
-          : await this.host.graphql(session, params.mode, params.args, this.querySignals.get(peer)?.signal, path => this.use(peer, path), () => this.requestRegistryCheck(), params.navigationOrigin);
+          : await this.host.graphql(session, params.mode, params.args, this.querySignals.get(peer)?.signal, (path, options) => this.use(peer, path, options), () => this.requestRegistryCheck(), params.navigationOrigin);
         return { result, session: session.state() };
       }
       case 'show': {
@@ -361,10 +367,10 @@ export class Daemon {
     }
   }
 
-  private use(peer: Peer, instance: unknown): string {
+  private use(peer: Peer, instance: unknown, options?: InstanceLoadOptions): string {
     if (typeof instance !== 'string' || instance === '') throw new Error('No instance named for this operation.');
     const path = this.canonical(instance);
-    this.host.load(path);
+    this.host.load(path, options);
     this.claim(peer, path);
     return path;
   }
@@ -613,8 +619,10 @@ export class Daemon {
       } finally {
         for (const peer of this.connections.keys()) peer.close();
         const server = this.server;
-        if (server) await new Promise<void>((done) => server.close(() => done()));
-        try { unlinkSync(this.paths.socket); } catch {}
+        if (server) {
+          await new Promise<void>((done) => server.close(() => done()));
+          try { unlinkSync(this.paths.socket); } catch {}
+        }
         this.lock.release();
         this.onExit?.();
       }

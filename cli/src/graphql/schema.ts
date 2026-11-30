@@ -16,7 +16,8 @@ import { artifactContentFilename } from '../core/artifact.js';
 import { isAbsolute, resolve } from 'node:path';
 import { isCalendarDate } from '../core/scheduling.js';
 import { assertRecurrence } from '../core/recurrence.js';
-import { parseArtifactHandle } from '../core/artifact-reference.js';
+import { artifactHandle, parseArtifactHandle } from '../core/artifact-reference.js';
+import { parseContentHandle } from '../core/content-reference.js';
 import { prepareAutomationPrompts } from './automation-prompts.js';
 import { QueryView, status, type DefaultProjectionRange, type Kind, type RecordNode } from './query.js';
 import type { SearchMatcher } from '../mcp/search.js';
@@ -24,6 +25,9 @@ import type { SemanticSearchService } from '../semantic/search.js';
 import { searchSourceVersion } from '../semantic/source-version.js';
 import { SemanticSetupError } from '../semantic/embedding.js';
 import { unifiedSearch, type UnifiedSearchInput } from './search.js';
+import { BULK_MARKDOWN_RECEIPT_BYTES_LIMIT, type BulkMarkdownApplyOptions, type BulkMarkdownEditInput, type BulkMarkdownEditPreview, type BulkMarkdownEditResult, type BulkMarkdownRequestOptions } from './bulk-markdown.js';
+import { deletionCheckPayload, type DeleteRecordResult, type DeletionCheck } from './delete-record.js';
+import { managedBacklinkPage, type BacklinkPagination, type BacklinkRequestOptions, type BacklinkTarget, type ManagedBacklinkObservation } from './managed-backlinks.js';
 import type { InstanceSession } from '../mcp/instance-session.js';
 import { InstancePathError } from '../core/instance.js';
 import { validate as validateInstance } from '../core/validator.js';
@@ -74,7 +78,8 @@ export function buildGraphQLSchema(): GraphQLSchema {
   const schema = buildSchema(graphQLSDL());
 
   // Reuse domain values while exposing familiar GraphQL enum spellings.
-  for (const type of ['ActionStatus', 'ProjectStatus', 'ProjectRelationDirection', 'AutomationOverlap', 'AutomationRunStatus', 'AutomationLogStream', 'SearchRecordKind', 'CalendarSyncState']) {
+  for (const type of ['ActionStatus', 'ProjectStatus', 'ProjectRelationDirection', 'AutomationOverlap', 'AutomationRunStatus', 'AutomationLogStream',
+    'SearchRecordKind', 'CalendarSyncState', 'DeletableRecordKind', 'ManagedBacklinkSourceKind']) {
     for (const value of (schema.getType(type) as GraphQLEnumType).getValues()) value.value = value.name.toLowerCase();
   }
   const calendarAuthorization = { NOT_DETERMINED: 'notDetermined', WRITE_ONLY: 'writeOnly', FULL_ACCESS: 'fullAccess' };
@@ -238,6 +243,12 @@ export interface GraphQLExecutionOptions extends ExecutionLimits, SystemInfoOpti
   runDelegation?: (root: string, id: string) => Promise<DelegationDispatchResult>;
   automationRuntime?: (root: string) => Promise<AutomationRuntimeSnapshot>;
   automationLog?: (root: string, runId: string, stream: AutomationLogStream, offset: number, limit: number) => Promise<AutomationLogPage | null>;
+  previewBulkMarkdownEdit?: (input: BulkMarkdownEditInput, options: BulkMarkdownRequestOptions) => Promise<BulkMarkdownEditPreview>;
+  bulkMarkdownEditPreview?: (planId: string) => BulkMarkdownEditPreview;
+  applyBulkMarkdownEdit?: (planId: string, options: BulkMarkdownApplyOptions) => Promise<BulkMarkdownEditResult>;
+  managedBacklinks?: (target: BacklinkTarget, includeAttachments: boolean, options: BacklinkRequestOptions) => Promise<ManagedBacklinkObservation>;
+  recordDeletionCheck?: (kind: Kind, id: string, options: BacklinkRequestOptions) => Promise<DeletionCheck>;
+  deleteRecord?: (kind: Kind, id: string, options: BacklinkRequestOptions) => Promise<DeleteRecordResult>;
 }
 
 export async function executeGraphQL(
@@ -648,6 +659,81 @@ async function executeGraphQLImpl(
         throw error;
       }
     };
+    const requestOptions = {signal: budget.signal, check: () => budget.check()};
+    const invalidateMutationViews = (path: string) => {
+      dropDerived();
+      scopedViews.delete(path);
+      if (store?.getDataDir() === path) {
+        view = undefined;
+        viewSourceVersion = undefined;
+        instanceRecord = null;
+      }
+    };
+    roots.previewBulkMarkdownEdit = ({input}: {input: BulkMarkdownEditInput}) => {
+      if (!options.previewBulkMarkdownEdit) throw new GraphQLError('Bulk Markdown edits require an Aside daemon session.');
+      budget.check();
+      return options.previewBulkMarkdownEdit(input, requestOptions);
+    };
+    roots.bulkMarkdownEditPreview = ({planId}: {planId: string}) => {
+      if (!options.bulkMarkdownEditPreview) throw new GraphQLError('Bulk Markdown edits require an Aside daemon session.');
+      return options.bulkMarkdownEditPreview(planId);
+    };
+    roots.applyBulkMarkdownEdit = async ({planId}: {planId: string}) => {
+      effectAllowed();
+      if (!options.applyBulkMarkdownEdit) throw new GraphQLError('Bulk Markdown edits require an Aside daemon session.');
+      const {root, instanceId, result, readbackError} = await options.applyBulkMarkdownEdit(planId, {
+        ...requestOptions,
+        checkReceiptBudget(bytes) {
+          for (const receipt of results) {
+            bytes += 1 + Buffer.byteLength(JSON.stringify(receipt));
+            if (bytes > BULK_MARKDOWN_RECEIPT_BYTES_LIMIT) {
+              throw new GraphQLError('Combined mutation receipts would be too large. Apply this bulk edit in a separate request.');
+            }
+          }
+        },
+      });
+      recordChanges(root, result.changes, instanceId);
+      const error = summarizeMutationError(result, {message: readbackError ? `Saved changes could not be read back: ${readbackError}` : undefined});
+      if (isFullMutationFailure(result)) throw new GraphQLError(error!);
+      if (result.changes.length) invalidateMutationViews(root);
+      results.push({operation: 'applyBulkMarkdownEdit', error, changes: result.changes});
+      const records = result.changes.filter(change => ['entry', 'project', 'action', 'artifact'].includes(change.kind));
+      return {changedRecords: records.length, changedFiles: new Set(records.flatMap(change => change.path ? [change.path] : [])).size, error};
+    };
+    roots.backlinks = async ({handle, includeAttachments, offset, limit}: BacklinkPagination & {handle: string; includeAttachments?: boolean | null}) => {
+      if (!options.managedBacklinks) throw new GraphQLError('Managed backlinks require an Aside daemon session.');
+      budget.check();
+      const target = parseContentHandle(handle);
+      if (!target) throw new GraphQLError('Provide the handle of a saved entry, project, action, artifact, or managed attachment.');
+      if (target.kind === 'artifact') artifactHandle(target.id, target.filename);
+      if (includeAttachments && (target.kind !== 'artifact' || target.filename !== undefined)) {
+        throw new GraphQLError('includeAttachments requires an artifact record handle.');
+      }
+      const observed = await options.managedBacklinks(target, includeAttachments === true, requestOptions);
+      if (observed.issue) referenceIssues.push({severity: 'error', code: 'managed_backlinks_incomplete', message: observed.issue});
+      return observed.found || observed.issue ? managedBacklinkPage(observed, {offset, limit}) : null;
+    };
+    roots.recordDeletionCheck = async ({kind, id}: {kind: Kind; id: string}) => {
+      if (!options.recordDeletionCheck) throw new GraphQLError('Record deletion checks require an Aside daemon session.');
+      budget.check();
+      return deletionCheckPayload(await options.recordDeletionCheck(kind, id, requestOptions));
+    };
+    for (const [field, kind] of Object.entries({deleteEntry: 'entry', deleteProject: 'project', deleteAction: 'action', deleteArtifact: 'artifact'} as const)) {
+      roots[field] = async ({id}: {id: string}) => {
+        effectAllowed();
+        if (!options.deleteRecord) throw new GraphQLError('Record deletion requires an Aside daemon session.');
+        const {root, instanceId, result, readbackError, ...check} = await options.deleteRecord(kind, id, requestOptions);
+        const payload = deletionCheckPayload(check);
+        recordChanges(root, result.changes, instanceId);
+        const writeError = summarizeMutationError(result, {message: readbackError && `Saved changes could not be read back: ${readbackError}`});
+        const error = [payload.blocker, writeError].filter(Boolean).join(' ') || null;
+        if (isFullMutationFailure(result) && !payload.blocker) throw new GraphQLError(error!);
+        if (result.changes.length) invalidateMutationViews(root);
+        results.push({operation: field, error, changes: result.changes});
+        const deleted = result.changes.some(change => change.kind === kind && change.id === check.id && change.effect === 'REMOVED');
+        return {...payload, deleted, error};
+      };
+    }
     const delegationView = (path: string): DelegationView => new DelegationView(path, {
       diagnostics: runtimeIssues, signal: options.signal,
       runtime: () => executionRuntime(path),
@@ -773,7 +859,8 @@ async function executeGraphQLImpl(
         const field = info.fieldName;
         if (info.parentType.name === 'SearchHit' && field === 'record') return records().records[source.kind as Kind].get(source.id) ?? null;
         if (info.parentType.name === 'Instance' && ['body', 'settings', 'automations', 'automationLog', 'execution', 'validation', 'calendarSync'].includes(field)) usage?.touch(source.path, source.manifest?.id ?? metadata(source.path).value.manifest.id);
-        if (field === 'links' || field === 'backlinks' || field === 'attachmentLinks') {
+        if ((field === 'links' || field === 'backlinks' || field === 'attachmentLinks')
+          && ['Entry', 'Project', 'Action', 'Artifact', 'Attachment'].includes(info.parentType.name)) {
           const path = nodePaths.get(source) ?? store?.getDataDir();
           if (!path) throw new GraphQLError('Cannot resolve the link source instance.');
           const snapshot = scopedRecords(path);
@@ -792,7 +879,9 @@ async function executeGraphQLImpl(
           const record = source.manifest ? source : metadata(source.path).value;
           if (field === 'body') return record.body;
           const config = record.manifest.config, prefixes = eventTitlePrefixes(config);
-          return {webapp: {sidebar: config?.webapp?.sidebar ?? []},
+          return {webapp: {
+            sidebar: config?.webapp?.sidebar ?? [], allowedLinkSchemes: config?.webapp?.allowedLinkSchemes ?? [],
+          },
             scheduledEventTitlePrefix: prefixes.active, doneEventTitlePrefix: prefixes.done};
         }
         if (info.parentType.name === 'SystemCheck' && ['problems', 'fixes'].includes(field)) return source[field] ?? [];

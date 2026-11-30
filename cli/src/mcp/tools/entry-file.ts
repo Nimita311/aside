@@ -1,6 +1,5 @@
 import { ENTRY_PREAMBLE, splitFrontMatter } from '../../core/parser.js';
-import { parseDocument } from 'yaml';
-import { formatScalar } from '../../core/text.js';
+import { stringifyYaml } from '../../core/yaml.js';
 import { mergeMetadata } from '../../core/metadata.js';
 
 // Reject the one sequence entry content cannot hold: a `---` line followed by a
@@ -19,45 +18,28 @@ export function validateEntryContent(content: string): void {
   }
 }
 
-function entryScalar(value: string): string {
-  const escaped = formatScalar(value);
-  // The metadata fence parser stops at a literal triple-backtick anywhere in
-  // its block, even inside a quoted YAML value. Escape backticks in such IDs.
-  if (value.includes('```')) return (escaped !== value ? escaped : JSON.stringify(value)).replace(/`/g, '\\u0060');
-  if (escaped !== value) return escaped;
-  // Keep canonical IDs/timestamps bare, but verify the flow-list context too:
-  // punctuation in a hand-edited ID must not create another list item or map.
-  try {
-    const doc = parseDocument(`[${value}]`);
-    if (doc.errors.length === 0 && doc.warnings.length === 0) {
-      const parsed: unknown = doc.toJS();
-      if (Array.isArray(parsed) && parsed.length === 1 && parsed[0] === value) return value;
-    }
-  } catch { /* quote values that cannot be used verbatim */ }
-  return JSON.stringify(value);
-}
-
-// Build one entry's bare block: the ```entry metadata fence followed by content.
-// Empty link lists are omitted so the block carries only what's set.
-export function buildEntryBlock(
+// Empty link lists read as absent. Existing edits own only the supplied fields.
+export function serializeEntryMetadata(
   created: string,
   projectIds: string[],
   actionIds: string[],
-  content: string,
   originalMetadata?: string,
   fields: readonly string[] = ['created', 'projects', 'actions'],
 ): string {
-  let metaLines = `created: ${entryScalar(created)}`;
-  if (projectIds.length > 0) {
-    metaLines += `\nprojects: [${projectIds.map(entryScalar).join(', ')}]`;
-  }
-  if (actionIds.length > 0) {
-    metaLines += `\nactions: [${actionIds.map(entryScalar).join(', ')}]`;
-  }
+  let metaLines = stringifyYaml({
+    created,
+    projects: projectIds.length ? projectIds : undefined,
+    actions: actionIds.length ? actionIds : undefined,
+  }, ['projects', 'actions']);
   if (originalMetadata !== undefined) {
-    metaLines = mergeMetadata(originalMetadata, metaLines, fields, `entry ${created}`, true);
+    metaLines = mergeMetadata(originalMetadata, metaLines, fields, `entry ${created}`);
   }
-  return `\`\`\`entry\n${metaLines}${metaLines.endsWith('\n') ? '' : '\n'}\`\`\`\n\n${content}`;
+  return metaLines.endsWith('\n') ? metaLines : metaLines + '\n';
+}
+
+export function buildEntryBlock(created: string, projects: string[], actions: string[], content: string, newline = '\n'): string {
+  const metadata = serializeEntryMetadata(created, projects, actions).replace(/\n/g, newline);
+  return `\`\`\`entry${newline}${metadata}\`\`\`${newline}${newline}${content}`;
 }
 
 // Render bare entry blocks into a weekly-file body. Per the note design (design/note.md),
@@ -65,8 +47,8 @@ export function buildEntryBlock(
 // attached to its ```entry fence (no blank line between), and consecutive entries are
 // separated by one blank line before the preamble (`content\n\n---\n```entry`).
 // Each block is trimmed so empty or trailing-whitespace content can't open a gap.
-export function renderEntries(blocks: string[]): string {
-  return blocks.map((b) => `---\n${b.trim()}`).join('\n\n');
+export function renderEntries(blocks: string[], newline = '\n'): string {
+  return blocks.map((block) => `---${newline}${block.trim()}`).join(newline + newline);
 }
 
 // Split a weekly-file body into bare entry segments — the inverse of renderEntries.
@@ -81,18 +63,8 @@ export function splitEntrySegments(body: string): string[] {
     .filter((s) => s.length > 0);
 }
 
-// Split a weekly file into its front-matter block (fences included) and the body
-// after it; null when there's no recognizable front matter (an *empty* block is
-// still front matter). Delegates to the shared core splitter so the MCP and the
-// parsers agree on where front matter ends; the fences are re-attached with
-// canonical trailing whitespace, in the block's own line-ending style, so a
-// rewrite self-heals stray whitespace without re-writing a CRLF block's fences
-// as LF (rendered entry separators are LF regardless).
+// Keep the weekly header byte for byte, including custom metadata and its fences.
 export function splitWeekFile(content: string): { frontMatter: string; body: string } | null {
-  const { yaml, body, present } = splitFrontMatter(content);
-  if (!present) return null;
-  const eol = /^---[ \t]*\r\n/.test(content.replace(/^\uFEFF/, '').trimStart()) ? '\r\n' : '\n';
-  const yamlLf = yaml.replace(/\r(?=\n|$)/g, '');
-  const frontMatter = ['---', ...yamlLf.split('\n'), '---', ''].join(eol);
-  return { frontMatter, body };
+  const { body, present } = splitFrontMatter(content);
+  return present ? {frontMatter: content.slice(0, content.length - body.length), body} : null;
 }

@@ -92,6 +92,7 @@ describe('shared daemon commands', () => {
 
   it.runIf(process.platform === 'darwin').each([false, true])('install saves the shared login job without instance arguments (json: %s)', async json => {
     const paths = pathFunctions.daemonPaths();
+    vi.stubEnv('PATH', '/custom/bin:relative::/usr/bin:/custom/bin');
     const one = instance('one'), two = instance('two');
     writeKnown(paths, [one, two]);
     const host = new InstanceHost(new CalClient(null));
@@ -104,7 +105,9 @@ describe('shared daemon commands', () => {
       vi.spyOn(source, 'hello').mockImplementation(() => ({ ...hello(), longRunning: true, selection: { all: true, paths: [] } }));
     });
     await runDaemon(['install', ...(json ? ['--json'] : [])]);
-    expect(login.readJob(paths)!.program.slice(2)).toEqual(['daemon', 'start', '--foreground']);
+    const job = login.readJob(paths)!;
+    expect(job.program.slice(2)).toEqual(['daemon', 'start', '--foreground']);
+    expect(job.environmentPath?.split(':')).toEqual(['/custom/bin', '/usr/bin', expect.stringMatching(/\/\.local\/bin$/), '/opt/homebrew/bin', '/usr/local/bin']);
     expect(host.loadedPaths().sort()).toEqual([one, two].sort());
     if (json) {
       const output = JSON.parse(vi.mocked(console.log).mock.calls.at(-1)![0]);
@@ -112,6 +115,20 @@ describe('shared daemon commands', () => {
       expect(output.data.daemon).not.toHaveProperty('longRunning');
       expect(output.data.daemon).not.toHaveProperty('selection');
     } else expect(console.log).toHaveBeenLastCalledWith(expect.stringContaining('Daemon is running'));
+  });
+
+  it.runIf(process.platform === 'darwin')('preserves the saved login PATH when updating a stale job', async () => {
+    const paths = pathFunctions.daemonPaths();
+    const savedPath = '/custom & tools/bin:/usr/bin';
+    login.writeJob(paths, process.execPath, join(home, 'missing-launcher'), 0, savedPath);
+    vi.spyOn(login, 'loadJob').mockImplementation(async target => {
+      const daemon = new Daemon({ paths: target, webPort: 0, host: new InstanceHost(new CalClient(null)) });
+      daemons.push(daemon);
+      expect(await daemon.listen()).toBe(true);
+    });
+    vi.spyOn(login, 'startJob').mockResolvedValue();
+    await runDaemon(['start']);
+    expect(login.readJob(paths)?.environmentPath).toBe(savedPath);
   });
 
   it.each(['add', 'forget'])('%s reaches a daemon that started while waiting for the startup gate', async operation => {

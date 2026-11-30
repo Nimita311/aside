@@ -7,6 +7,8 @@ import { handleCapture } from '../src/mcp/tools/capture.js';
 import { handleUpdateEntry, handleUpdateProject } from '../src/mcp/tools/update.js';
 import { InstanceHost } from '../src/daemon/host.js';
 import { CalClient } from '../src/mcp/calendar/client.js';
+import { extractEntryBlocks, parseEntryBlock } from '../src/core/parser.js';
+import { validate } from '../src/core/validator.js';
 import * as models from '../src/automation/models.js';
 import {hostGraphQL} from './support/graphql-host.js';
 
@@ -70,6 +72,33 @@ describe('GraphQL collection patches', () => {
       for (const id of projects) expect(fresh.getProject(id)).toBeDefined();
       for (const id of actions) expect(fresh.getAction(id)).toBeDefined();
     } finally {fresh.close();}
+  });
+
+  it('validates long project and action tag lists after editing', async () => {
+    const additional = handleCapture(store, {
+      content: 'Additional records',
+      description: 'Additional records',
+      projects: ['Network assumptions', 'Permissions analysis', 'Audit retention'].map(name => ({name, description: name})),
+      actions: ['Review authentication', 'Confirm error handling', 'Verify access requirements'].map(name => ({name, description: name})),
+    }, new Date(2026, 9, 8, 12, 1));
+    const expectedProjects = [...projects, ...additional.createdProjectIds];
+    const expectedActions = [...actions, ...additional.createdActionIds];
+
+    const result = await graph('updateEntry', {
+      projects: {add: additional.createdProjectIds.map(existingId => ({existingId}))},
+      actions: {set: expectedActions.map(existingId => ({existingId}))},
+    });
+
+    expect(result.errors).toBeUndefined();
+    expect(ids(result.data.updateEntry.entry.projects)).toEqual([...expectedProjects].sort());
+    expect(ids(result.data.updateEntry.entry.actions)).toEqual([...expectedActions].sort());
+    const weekly = readFileSync(store.getEntryFile(entry)!, 'utf8');
+    const metadata = extractEntryBlocks(weekly).find(block => parseEntryBlock(block).value.created === entry) ?? '';
+    expect(parseEntryBlock(metadata)).toEqual({
+      value: {created: entry, projects: expectedProjects, actions: expectedActions}, issues: [],
+    });
+    const validation = validate(dir);
+    expect(validation.checks.filter(check => !check.passed)).toEqual([]);
   });
 
   it('preserves tags with null edit objects and clears them through an explicit empty set', async () => {

@@ -28,17 +28,20 @@ Sources: [executable schema](../cli/src/graphql/sdl.ts) · [system schema](../cl
 
 | Field | Result / purpose |
 | --- | --- |
-| `systemInfo` | Global build, daemon, installation, search prerequisites, and Calendar status; probes only selected sections |
+| `systemInfo` | Global build, daemon, installation, search prerequisites, and Calendar status; probes only selected sections. `aside on daemon PATH` uses the daemon’s environment. |
 | `geocodeAddress(input:)` | Native Apple place/address candidates; no selection, record writes, API key, or current-location permission required |
 | `instances` | Workspace candidates and daemon-known instances, including canonical paths and selection/membership metadata |
 | `activeInstance` | This session's selected instance or null |
 | `entry(id:)`, `project(id:)`, `action(id:)`, `artifact(id:)` | Exact typed record; IDs omit handle prefixes |
 | `entries`, `projects`, `actions`, `artifacts` | Typed filtered pages |
 | `search(where:, rankBy:, offset:, limit:)` | Globally ordered saved-record hits across types |
+| `backlinks(handle:, includeAttachments:, offset:, limit:)` | Canonical saved-record or managed-attachment handle in the selected instance → `ManagedBacklinkPage` |
+| `previewBulkMarkdownEdit(input:)`, `bulkMarkdownEditPreview(planId:)` | Preview one body replacement in an explicit instance and page the proposed changes. A no-op or blocked preview has no plan ID. |
+| `recordDeletionCheck(kind:, id:)` | Exact saved ID in the selected instance → read-only `DeleteRecordCheck` with `blocker`, `backlinks(offset:, limit:)`, and `recovery` |
 
 | Item | Behavior |
 | --- | --- |
-| Record scope | Selected instance. |
+| Record scope | Selected instance for ordinary queries. Bulk Markdown previews identify the instance by canonical path. |
 | Metadata discovery | Available without selection. |
 | Instance fields | Records, instructions/settings, validation, Calendar sync, automations/history, execution context. |
 | Geocode input | `query` text; optional geographic `region` hint, not a restriction. |
@@ -62,7 +65,10 @@ Sources: [executable schema](../cli/src/graphql/sdl.ts) · [system schema](../cl
 | Item | Behavior |
 | --- | --- |
 | Relationships | Entry tags/authored references; see [record designs](../design/system.md#data-structure). |
-| Links/backlinks | Exact record or attachment targets. |
+| Nested links/backlinks | Direct Markdown links with exact record or attachment targets. |
+| Managed backlinks | `Query.backlinks` covers Markdown links and local HTML links and embeds, typed metadata, and instance instructions and settings. Each row gives `sourceKind`, `handle`, `filePath`, `field`, and `targetHandle`. |
+| Backlink target | Exact handle by default. Local file links resolve against the saved path, including case aliases on case-insensitive volumes. Set `includeAttachments: true` on an artifact to include references to its attachments. |
+| Backlink completeness | Null when the target is confirmed absent. Incomplete scans report `issue` on the page and set `extensions.complete` to false with a diagnostic. |
 | `relatedProjects.direction` | `OUTGOING`, `INCOMING`, `BIDIRECTIONAL`; combines with target filters/pagination. |
 
 ## Filters and pages
@@ -137,13 +143,15 @@ Sources: [executable schema](../cli/src/graphql/sdl.ts) · [system schema](../cl
 | --- | --- |
 | `selectInstance(path:)` | Existing directory → selection receipt |
 | `createInstance(input:)` | `path`, `name`, `description`, optional `body`/`tutorial` → creation/selection receipt and optional `tutorialProjectId` |
-| `updateInstance(input:)` | Instructions, settings, automations → `InstancePayload` |
+| `updateInstance(input:)` | Name, description, instructions (`body` or `bodyFile`), settings, automations → `InstancePayload`. Omitted fields and the instance ID are preserved. |
 | `capture(input:)` | Entry content/description and project/action links → entry plus created records |
 | `updateEntry(id:, input:)` | Content/description and link edits → entry plus created records |
 | `updateProject(id:, input:)` | Name/body, closure, relationships, automations → `ProjectPayload` |
 | `updateAction(id:, input:)` | Name/body, lifecycle, scheduling, recurrence, delegation → `ActionPayload` |
 | `updateOccurrence(input:)` | Exact template/original identity plus ordinary action edits → materialized/reused `ActionPayload` |
 | `createArtifact(input:)`, `updateArtifact(id:, input:)` | Maintained body and attachment operations → `ArtifactPayload` |
+| `applyBulkMarkdownEdit(planId:)` | Apply a current preview → changed record and file counts plus ordinary mutation receipts |
+| `deleteEntry(id:)`, `deleteProject(id:)`, `deleteAction(id:)`, `deleteArtifact(id:)` | Exact saved ID in the selected instance → `DeleteRecordPayload` with `deleted`, `error`, paged `backlinks`, and `recovery` |
 | `runDelegation(id:)` | Immediate saved/projected action execution → retained `AutomationRun`; template IDs require an occurrence |
 | `show(input:)` | Local browser opening or HTTP MCP public URL → URL/outcome/error |
 | `showUrl(input:)` | HTTP URL for the client browser to open |
@@ -164,6 +172,10 @@ Sources: [executable schema](../cli/src/graphql/sdl.ts) · [system schema](../cl
 | --- | --- |
 | `content` / `contentFile`; `body` / `bodyFile` | Mutually exclusive per field. File sources are absolute readable regular UTF-8 server-local files; the full text is used without metadata parsing. Resolve all sources before writes |
 | Ordinary updates | Omit to preserve; value to replace. Nullable fields clear with null. Name, description, content/body reject null; empty content/body clears |
+| Webapp link schemes | `settings.webapp.allowedLinkSchemes` replaces the [instance list](configuration.md#instance-settings). `[]` clears, omission preserves, null is rejected. |
+| Bulk Markdown replacement | `SearchWhere` selects saved records. Match the text exposed as entry `content` or record `body`. Regex replacements can reuse captures. Front matter and unmatched text are preserved. |
+| Guarded deletion | Rechecks incoming references before writing. Backlinks or an incomplete check block deletion. Artifact deletion includes managed attachments. |
+| Edit deletion backlinks | Use `previewBulkMarkdownEdit` and `applyBulkMarkdownEdit` for saved record bodies, and typed updates for metadata and instance instructions. |
 | Entry project/action links | `set` or `add`/`remove`; links use `existingId` or contextual `create` |
 | Related projects | `set` or `upsert`/`remove`; directional descriptions retained |
 | Automations | `set` or `patch`/`upsert`/`remove`; patches preserve omitted nested fields and allow explicit clearing |
@@ -206,12 +218,13 @@ Sources: [executable schema](../cli/src/graphql/sdl.ts) · [system schema](../cl
 | --- | --- |
 | `diagnostics` | Observed issues and recovery |
 | `complete` | False whenever diagnostics exist, including model warnings; assess before asserting counts/absence |
-| `mutations` | Confirmed operation effects, including partial saves; `operation`, `error`, `changes`, and optional nonfatal notices |
+| `mutations` | Operation outcomes and confirmed effects, including partial saves. Fields include `operation`, `error`, `changes`, and optional nonfatal notices. |
 | `defaultProjectionRanges` | Implicit recurrence expansion bounds |
 
 | Item | Behavior |
 | --- | --- |
 | Success | Mutation payload `error: null`. |
+| Blocked deletion | Payload returns `deleted: false`. The blocker also appears in `extensions.mutations` with empty `changes` and signals failure to MCP and CLI callers. |
 | Partial failure | Saved objects retained; incomplete steps explained. |
 | Confirmed effects | Mutation receipts and failing field’s `errors[].extensions.partialResult`. |
 | Write ordering | Serial; later failure does not roll back earlier effects. |

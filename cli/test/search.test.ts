@@ -39,6 +39,28 @@ describe('bounded native regex workers', () => {
   it('keeps JavaScript syntax, case-insensitive matching, field boundaries, and ordered indices', async () => {
     expect(await pool().match('(?<=foo)bar|^qux$', [['FOOBAR'], ['fo', 'obar'], ['qux'], ['none']])).toEqual([0, 2]);
   });
+  it('replaces literal matches verbatim and regex matches with ECMAScript captures in source order', async () => {
+    const p = pool();
+    expect(await p.replace({literal: 'foo'}, '$&', ['foo foo', 'FOO', ''])).toEqual(['$& $&', 'FOO', '']);
+    const texts = ['A abc bbc abc Z', 'ABC'], pattern = '(?<letter>a)?(bc)', replacement = "$<letter>/$1/$2/$01/$10/$20/$99/$$/$&/$`/$'";
+    expect(await p.replace({regex: pattern}, replacement, texts)).toEqual(texts.map(text => text.replace(new RegExp(pattern, 'g'), replacement)));
+    expect(await p.replace({regex: '(?=a)'}, '-', ['aba'])).toEqual(['-ab-a']);
+  });
+  it('preserves replacement order across batches of small captures', async () => {
+    const text = 'ab'.repeat(2_049);
+    expect(await pool().replace({regex: '(a)(b)'}, '$2$1', [text])).toEqual(['ba'.repeat(2_049)]);
+  });
+  it('counts UTF-8 bytes across pieces joined by replacement', async () => {
+    const p = pool({snapshotMaxBytes: 4});
+    expect(await p.replace({regex: '(?:)'}, '', ['😀'])).toEqual(['😀']);
+    await expect(p.replace({regex: '(?:)'}, 'x', ['😀'])).rejects.toThrow(/output is too large/);
+  });
+  it('bounds replacement expansion and terminates expensive replacement patterns', async () => {
+    const p = pool({ snapshotMaxBytes: badText.length + 100, executionTimeoutMs: 250 });
+    await expect(p.replace({regex: 'a'}, "$'", ['a'.repeat(400)])).rejects.toThrow(/output is too large/);
+    await expect(p.replace({regex: catastrophic}, 'safe', [badText])).rejects.toThrow(/timed out/);
+    expect(await p.replace({regex: '(safe)'}, '$1!', ['safe'])).toEqual(['safe!']);
+  });
   it('terminates expensive matching while another worker and the owner thread keep responding', async () => {
     const p = pool({ executionTimeoutMs: 250 });
     const slow = expect(p.match(catastrophic, [[badText]])).rejects.toThrow(/timed out/);

@@ -1,4 +1,5 @@
 import { isAlias, isMap, isNode, isSeq } from 'yaml';
+import { createYamlDocument, renderYaml } from './yaml.js';
 import { formatDate } from './date.js';
 import { toKebabCase } from './slug.js';
 import type { RelatedProject } from './types.js';
@@ -69,15 +70,24 @@ export function applyRelatedProjectEditsToMetadata(source: string, edits: Relate
   const retained = items.filter(item => !edits.remove?.includes(identity(item)));
   for (const link of edits.upsert ?? []) {
     const index = retained.findIndex(item => identity(item) === link.project);
-    if (index < 0) retained.push(document.createNode(link));
+    const canonical = createYamlDocument(link);
+    if (index < 0) retained.push(canonical.contents);
     else {
       const existing = retained[index];
       const node = isAlias(existing) ? cloneMetadataNode(existing, document, context) : existing;
       if (!isMap(node)) throw new Error(`Cannot update ${context}: related project items must be YAML mappings.`);
       const descriptions = node.items.filter(pair => (isNode(pair.key) ? pair.key.toJS(document) : pair.key) === 'description');
       if (descriptions.length > 1) throw new Error(`Cannot update ${context}: repeated relationship description field.`);
-      if (descriptions[0]) descriptions[0].value = document.createNode(link.description);
-      else node.set('description', link.description);
+      const description = canonical.get('description', true);
+      if (descriptions[0]) {
+        const previous = descriptions[0].value;
+        if (isNode(previous) && isNode(description)) {
+          description.comment = previous.comment;
+          description.commentBefore = previous.commentBefore;
+          description.spaceBefore = previous.spaceBefore;
+        }
+        descriptions[0].value = description;
+      } else node.set('description', description);
       retained[index] = node;
     }
   }
@@ -96,5 +106,5 @@ export function applyRelatedProjectEditsToMetadata(source: string, edits: Relate
     }
     else document.set('related_projects', list);
   }
-  return mergeMetadata(source, document.toString(), ['related_projects'], context);
+  return mergeMetadata(source, renderYaml(document), ['related_projects'], context);
 }

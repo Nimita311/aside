@@ -3,7 +3,8 @@ import { LAUNCHCTL_TIMEOUT_MS, LAUNCHCTL_RETRY_MS } from '../core/system-config.
 // (see reference/cli.md, Instance and daemon receipts). macOS only.
 import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { homedir } from 'node:os';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import { JOB_LABEL, type DaemonPaths } from './paths.js';
 
 export interface Job {
@@ -11,6 +12,7 @@ export interface Job {
   program: string[];
   // The build that wrote the job.
   builtAt: number;
+  environmentPath?: string;
 }
 
 function xml(text: string): string {
@@ -21,10 +23,22 @@ function unxml(text: string): string {
   return text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
 }
 
+// Keep the installer's order and give older jobs the usual executable locations.
+export function loginJobPath(path: string | undefined): string {
+  const directories = (path ?? '/usr/bin:/bin:/usr/sbin:/sbin').split(delimiter);
+  directories.push(join(homedir(), '.local', 'bin'), '/opt/homebrew/bin', '/usr/local/bin');
+  return [...new Set(directories.filter(isAbsolute))].join(delimiter);
+}
+
 // The job runs the daemon in the foreground so launchd supervises the daemon
 // itself, and restarts it after a crash but not after a clean exit.
-export function renderJob(node: string, script: string, builtAt: number, log: string, homeOverride?: string | null): string {
+export function renderJob(node: string, script: string, builtAt: number, log: string, homeOverride?: string | null, environmentPath?: string): string {
   const program = [node, script, 'daemon', 'start', '--foreground'];
+  const environment = {
+    ASIDE_JOB_BUILT_AT: String(builtAt),
+    ...(homeOverride ? { ASIDE_DAEMON_HOME: homeOverride } : {}),
+    ...(environmentPath !== undefined ? { PATH: environmentPath } : {}),
+  };
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -37,9 +51,8 @@ ${program.map((arg) => `		<string>${xml(arg)}</string>`).join('\n')}
 	</array>
 	<key>EnvironmentVariables</key>
 	<dict>
-		<key>ASIDE_JOB_BUILT_AT</key>
-		<string>${builtAt}</string>
-${homeOverride ? `\t\t<key>ASIDE_DAEMON_HOME</key>\n\t\t<string>${xml(homeOverride)}</string>\n` : ''}\t</dict>
+${Object.entries(environment).map(([key, value]) => `		<key>${key}</key>\n		<string>${xml(value)}</string>`).join('\n')}
+	</dict>
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
@@ -87,20 +100,22 @@ export function readJob(paths: DaemonPaths): Job | null {
     }
     if (all && selected.length) return null;
     const built = text.match(/<key>ASIDE_JOB_BUILT_AT<\/key>\s*<string>(\d+)<\/string>/);
+    const environmentPath = text.match(/<key>PATH<\/key>\s*<string>([\s\S]*?)<\/string>/)?.[1];
     return {
       program,
       builtAt: built ? Number(built[1]) : 0,
+      ...(environmentPath !== undefined ? { environmentPath: unxml(environmentPath) } : {}),
     };
   } catch {
     return null;
   }
 }
 
-export function writeJob(paths: DaemonPaths, node: string, script: string, builtAt: number): void {
+export function writeJob(paths: DaemonPaths, node: string, script: string, builtAt: number, environmentPath?: string): void {
   if (!paths.job) throw new Error('The login job needs launchd, which is only available on macOS.');
   mkdirSync(dirname(paths.job), { recursive: true });
   const tmp = `${paths.job}.${process.pid}.tmp`;
-  writeFileSync(tmp, renderJob(node, script, builtAt, paths.log, paths.homeOverride));
+  writeFileSync(tmp, renderJob(node, script, builtAt, paths.log, paths.homeOverride, environmentPath));
   renameSync(tmp, paths.job);
 }
 

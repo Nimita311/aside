@@ -66,6 +66,24 @@ export async function validateMarkdownSanitization(): Promise<{ checks: number; 
     check('private record metadata remains intact', privateRecord.dataset.refId === '2026-08-22-medical-appointment');
     check('CSS probes cannot apply to the application', !getComputedStyle(document.body).backgroundImage.includes('css-exfil.invalid'));
 
+    const linkExamples = entry('See [Issue](issue-tracker://tickets/123), <a href="WEB+DEMO.app:sample">HTML link</a>, '
+      + '[Look-alike](web+demoxapp:sample), <a href="other2-app:sample">Unlisted</a>, '
+      + '[Script](javascript:sample), [Data](data:,sample), [Help](https://example.invalid/help), '
+      + '[Mail](mailto:example@example.invalid), and [Jump](#section).\n\n'
+      + '![Image](issue-tracker:image) <iframe src="issue-tracker:frame"></iframe>');
+    const enabledLinks = renderEntryDetail(linkExamples, { ...opts, allowedLinkSchemes: ['issue-tracker', 'web+demo.app'] });
+    const defaultLinks = renderEntryDetail(linkExamples, opts);
+    const invalidLinks = renderEntryDetail(linkExamples, { ...opts, allowedLinkSchemes: ['issue-tracker', 'javascript', 'data'] });
+    fixtures.append(enabledLinks, defaultLinks, invalidLinks);
+    const destinations = (root: HTMLElement) => [...root.querySelectorAll('a[href]')].map(link => link.getAttribute('href')).join('|');
+    const standardDestinations = 'https://example.invalid/help|mailto:example@example.invalid|#section';
+    check('the allowlist matches literal schemes in Markdown and HTML', destinations(enabledLinks)
+      === `issue-tracker://tickets/123|WEB+DEMO.app:sample|${standardDestinations}`);
+    check('missing and invalid allowlists keep only standard link destinations', destinations(defaultLinks) === standardDestinations
+      && destinations(invalidLinks) === standardDestinations);
+    check('the URI allowlist applies to media while iframe rules still apply', enabledLinks.querySelector('img')?.getAttribute('src')
+      === 'issue-tracker:image' && !defaultLinks.querySelector('img[src]') && !enabledLinks.querySelector('iframe'));
+
     const svg = renderEntryDetail(entry('Safe example.\n\n'
       + '<svg xmlns="http://www.w3.org/2000/svg"><style>body { background:url(https://css-exfil.invalid/svg); }</style>'
       + '<text style="fill:red">Caption</text></svg>\n\n'

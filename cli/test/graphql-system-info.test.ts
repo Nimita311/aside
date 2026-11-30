@@ -15,7 +15,7 @@ const daemon = {pid: 123, connections: 2, tabs: 1, logPath: '/state/daemon.log',
   startup: {path: '/jobs/aside.plist', present: true, program: ['/node', '/aside/main.js'], builtAt: 1234567890000},
   graphqlLogging: {queuedBytes: 0, dropped: 2, errors: 1}, checks: []};
 const installation = {checkout: '/aside',
-  information: [{group: 'CLI', name: 'aside on PATH', value: '/bin/aside'}], checks: [], agents: []};
+  information: [{group: 'CLI', name: 'aside on daemon PATH', value: '/bin/aside'}], checks: [], agents: []};
 function providers() {
   return {
     semanticAvailability: vi.fn(async () => ready),

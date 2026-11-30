@@ -6,7 +6,7 @@ import { isInstanceId, INSTANCE_ID_RULE } from './identity.js';
 import { isWallMinute } from './scheduling.js';
 import { assertLocationHandle } from './location-reference.js';
 import { weekFileId } from './record-reference.js';
-import { assertWebappSidebar } from './webapp-config.js';
+import { assertWebappAllowedLinkSchemes, assertWebappSidebar } from './webapp-config.js';
 import type {
   Entry,
   EntryMeta,
@@ -22,6 +22,7 @@ import type {
   Manifest,
   InstanceConfig,
   InstanceRecord,
+  WebappConfig,
   AsideConfig,
   ParseResult,
 } from './types.js';
@@ -59,7 +60,8 @@ function readFrontMatter(content: string): { log: IssueLog; data: Record<string,
 }
 
 // The metadata fence a segment starts with; group 1 is the metadata block.
-export const ENTRY_FENCE = /^\s*```entry\s*\n([\s\S]*?)```/;
+// Only a closing fence line ends it, so YAML strings may contain backticks.
+export const ENTRY_FENCE = /^\s*```entry[ \t]*\r?\n([\s\S]*?)(?<=\n)```[ \t]*(?=\r?\n|$)/;
 
 // The metadata block of each entry, derived the same way parseWeeklyFile finds
 // entries: split on ENTRY_PREAMBLE and take the fence each segment starts with.
@@ -104,7 +106,7 @@ export function parseWeeklyFile(
     if (!trimmed) continue;
     // Leading fence only, the same rule as extractEntryBlocks: a segment is an
     // entry iff it begins with its metadata fence.
-    const entryBlockMatch = trimmed.match(/^```entry\s*\n([\s\S]*?)```\s*\n?([\s\S]*)/);
+    const entryBlockMatch = trimmed.match(ENTRY_FENCE);
     if (!entryBlockMatch) {
       // An opening fence with no closing ``` would otherwise vanish silently —
       // record it, honoring "the parser never throws; it records issues".
@@ -118,7 +120,7 @@ export function parseWeeklyFile(
     if (entryResult.value.created) {
       entries.push({
         meta: entryResult.value,
-        content: entryBlockMatch[2].trim(),
+        content: trimmed.slice(entryBlockMatch[0].length).trim(),
         weekFile: weekFileId(filename),
       });
     }
@@ -143,7 +145,7 @@ export function parseProjectFile(content: string): ParseResult<Project> {
     log.error('invalid_timestamp', 'ended must be a real floating time YYYY-MM-DDTHH:mm', 'ended');
   }
   if (data.related_projects != null) {
-    frontMatter.related_projects = asObjectList(data.related_projects, 'related_projects', log)
+    const links = asObjectList(data.related_projects, 'related_projects', log)
       .map((r) => ({
         project: optString(r.project, 'related_projects.project', log),
         description: optString(r.description, 'related_projects.description', log) ?? '',
@@ -155,6 +157,7 @@ export function parseProjectFile(content: string): ParseResult<Project> {
         }
         return true;
       });
+    if (links.length) frontMatter.related_projects = links;
   }
   return { value: { frontMatter, body: body.trim() }, issues: log.issues };
 }
@@ -270,10 +273,16 @@ function parseInstanceConfig(value: unknown, log: IssueLog): InstanceConfig | un
       log.error('invalid_webapp_config', 'config.webapp must be a mapping.', 'config.webapp');
     } else {
       const webapp = data.webapp as Record<string, unknown>;
+      const parsed: WebappConfig = {};
       if (webapp.sidebar !== undefined) {
-        try { config.webapp = { sidebar: assertWebappSidebar(webapp.sidebar) }; }
+        try { parsed.sidebar = assertWebappSidebar(webapp.sidebar); }
         catch (error) { log.error('invalid_webapp_sidebar', errorMessage(error), 'config.webapp.sidebar'); }
       }
+      if (webapp.allowedLinkSchemes !== undefined) {
+        try { parsed.allowedLinkSchemes = assertWebappAllowedLinkSchemes(webapp.allowedLinkSchemes); }
+        catch (error) { log.error('invalid_webapp_link_schemes', errorMessage(error), 'config.webapp.allowedLinkSchemes'); }
+      }
+      if (Object.keys(parsed).length) config.webapp = parsed;
     }
   }
   // Flag an unrecognized key rather than silently ignoring it — a misspelled

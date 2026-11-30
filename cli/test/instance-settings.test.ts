@@ -12,6 +12,36 @@ import { serializeAction } from '../src/source/serialize.js';
 import * as indexFile from '../src/storage/atomic-file.js';
 import {hostGraphQL} from './support/graphql-host.js';
 
+describe('instance app link settings', () => {
+  const sidebar = [{ items: [{ timeline: 'entries' }] }];
+  const parseWebapp = (config: Record<string, unknown>) =>
+    parseManifest(`---\nid: instance-settings\nconfig:\n  webapp: ${JSON.stringify(config)}\n---\n`);
+
+  it('normalizes literal scheme names and preserves an explicit empty list', () => {
+    const parsed = parseWebapp({ sidebar, allowedLinkSchemes: ['Issue-Tracker', 'Sample+V2.App'] });
+    expect(parsed.issues).toEqual([]);
+    expect(parsed.value.config?.webapp).toEqual({ sidebar, allowedLinkSchemes: ['issue-tracker', 'sample+v2.app'] });
+    expect(parseWebapp({ allowedLinkSchemes: [] }).value.config?.webapp).toEqual({ allowedLinkSchemes: [] });
+  });
+
+  it.each([
+    null, 'issue-tracker', ['issue-tracker', 42], ['issue-tracker', 'JavaScript'], ['issue-tracker', 'DATA'],
+    ['issue-tracker:'], ['2tracker'], [' tracker'], ['issue-tracker\n'], ['träckér'],
+  ].map(allowedLinkSchemes => ({ allowedLinkSchemes })))('rejects a malformed $allowedLinkSchemes while keeping the sidebar', ({ allowedLinkSchemes }) => {
+    const parsed = parseWebapp({ sidebar, allowedLinkSchemes });
+    expect(parsed.value.config?.webapp).toEqual({ sidebar });
+    expect(parsed.issues).toContainEqual(expect.objectContaining({
+      code: 'invalid_webapp_link_schemes', field: 'config.webapp.allowedLinkSchemes',
+    }));
+  });
+
+  it('keeps valid link schemes when the sidebar is malformed', () => {
+    const parsed = parseWebapp({ sidebar: false, allowedLinkSchemes: ['issue-tracker'] });
+    expect(parsed.value.config?.webapp).toEqual({ allowedLinkSchemes: ['issue-tracker'] });
+    expect(parsed.issues).toContainEqual(expect.objectContaining({ code: 'invalid_webapp_sidebar' }));
+  });
+});
+
 describe('instance instruction and Calendar title prefix edits', () => {
   let directory: string | undefined;
   let store: Store | undefined;

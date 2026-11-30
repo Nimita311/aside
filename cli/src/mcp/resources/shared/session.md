@@ -27,6 +27,8 @@ Mutation payloads expose nullable `error`:
 - Full failure returns a GraphQL error without a mutation payload or durable
   changes. A handler that reports a failed write without throwing follows the
   same rule.
+- A deletion blocked by its preflight check returns a payload and a mutation
+  failure with empty `changes`.
 
 Each `extensions.mutations` item has `operation`, `error`, and `changes`.
 `operation` is the GraphQL mutation field name regardless of aliases; editing a

@@ -51,6 +51,7 @@ Source: [command tree and help definitions](../cli/src/commands/options.ts).
 | --- | --- |
 | Daemon scope | Per-user service; instance paths rejected. |
 | Internal host | `daemon run` is callable but hidden from help. |
+| Daemon socket errors | `daemon start` and MCP requests report the failed socket step, path, and OS error code when available. On `EPERM`, check the host tool sandbox’s allowlist for `aside`. |
 | General queries | Use GraphQL; no `aside query` command. |
 
 ## Navigation
@@ -151,5 +152,6 @@ cat save.graphql | aside graphql mutate --document-file - --operation-name Save
 | Disabled state | Preserve deliberate disabling; report inspection/verification failures. |
 | Status coverage | Registration/build files; not live MCP connectivity. |
 | Refresh | Refresh edited plugin configuration/skills; runtime rebuilds use the existing checkout. |
+| Source setup | Prints optional Ollama model installation and macOS Calendar authorization steps after linking the CLI. |
 
 Setup: [source installation](../README.md#get-started) · [requirements, paths, environment](configuration.md).

@@ -8,10 +8,10 @@ import { assertScheduling, isWallMinute } from '../../core/scheduling.js';
 import { assertCalendarName } from '../../core/calendar-name.js';
 import { assertLocationHandle } from '../../core/location-reference.js';
 import {formatScalar} from '../../core/text.js';
-import { validateEntryContent, buildEntryBlock, renderEntries, splitEntrySegments, splitWeekFile } from './entry-file.js';
+import { validateEntryContent, serializeEntryMetadata } from './entry-file.js';
 import { requireRelatedProjects, resolveEntityRefs, type NewProject, type NewAction } from './capture.js';
 import { resolveMarkdownSource } from './content-source.js';
-import { parseEntryBlock, ENTRY_FENCE, ENTRY_PREAMBLE } from '../../core/parser.js';
+import { parseEntryBlock, splitFrontMatter, ENTRY_FENCE, ENTRY_PREAMBLE } from '../../core/parser.js';
 import type { ActionFrontMatter, ProjectFrontMatter, RelatedProject } from '../../core/types.js';
 import { assertAutomationEdits, hasAutomationEdits, type AutomationEdits } from '../../core/automation-edits.js';
 import { trackMutation } from '../../source/mutation-result.js';
@@ -208,17 +208,22 @@ export function handleUpdateEntry(store: Store, args: UpdateEntryArgs, now?: Dat
   return trackMutation(store, () => updateEntry(store, args, now)).value;
 }
 
-// Find only the selected entry's metadata bytes. A metadata-only patch must not
-// re-render Markdown, neighbouring entries, or the weekly file's separators.
-function entryMetadataRange(body: string, id: string): {start: number; end: number; newline: string} | undefined {
+// Locate the selected entry within its weekly body. Splice the edited region
+// so the weekly header, other entries, and their separators stay intact.
+function entryRange(body: string, id: string) {
   const separators = [...body.matchAll(new RegExp(ENTRY_PREAMBLE.source, 'gm'))];
   const ranges = [0, ...separators.map(match => match.index + match[0].length)];
   for (let index = 0; index < ranges.length; index++) {
-    const segment = body.slice(ranges[index], separators[index]?.index ?? body.length);
-    const fence = segment.match(/^(\s*```entry\s*\n)([\s\S]*?)```/);
-    if (!fence || parseEntryBlock(fence[2]).value.created !== id) continue;
-    const start = ranges[index] + fence[1].length;
-    return {start, end: start + fence[2].length, newline: fence[1].endsWith('\r\n') ? '\r\n' : '\n'};
+    const end = separators[index]?.index ?? body.length;
+    const segment = body.slice(ranges[index], end);
+    const fence = segment.match(ENTRY_FENCE);
+    if (!fence || parseEntryBlock(fence[1]).value.created !== id) continue;
+    const openingEnd = segment.indexOf('\n', segment.indexOf('```entry')) + 1;
+    const metadataStart = ranges[index] + openingEnd;
+    const metadataEnd = metadataStart + fence[1].length;
+    const bodyStart = ranges[index] + fence[0].length;
+    const newline = segment.slice(0, openingEnd).endsWith('\r\n') ? '\r\n' : '\n';
+    return {metadataStart, metadataEnd, bodyStart, end, newline, hasNext: index < separators.length};
   }
 }
 
@@ -237,8 +242,7 @@ function updateEntry(store: Store, args: UpdateEntryArgs, now?: Date): UpdateEnt
   assertUpdatePaths(store, file, args.description);
 
   const replacementContent = resolveMarkdownSource(args.content, args.content_file, 'content');
-  let content = replacementContent ?? entry.content;
-  if (replacementContent !== undefined) validateEntryContent(content);
+  if (replacementContent !== undefined) validateEntryContent(replacementContent);
 
   // The weekly file holds the content and links; the description lives only in
   // the index. Rewrite the file only when a file-backed field changed — never for
@@ -252,11 +256,9 @@ function updateEntry(store: Store, args: UpdateEntryArgs, now?: Date): UpdateEnt
 
   // Parse the weekly file and locate the entry's segment before creating any new
   // entities, so a deterministic failure here can't leave orphans behind.
-  let split: { frontMatter: string; body: string } | undefined;
   let originalWeeklyContent: string | undefined;
-  let metadataRange: ReturnType<typeof entryMetadataRange>;
-  let segments: string[] = [];
-  let targetIndex = -1;
+  let range: ReturnType<typeof entryRange>;
+  let weeklyBodyOffset = 0;
   let originalMetadata: string | undefined;
   let currentProjectIds = entry.meta.projects ?? [];
   let currentActionIds = entry.meta.actions ?? [];
@@ -264,24 +266,12 @@ function updateEntry(store: Store, args: UpdateEntryArgs, now?: Date): UpdateEnt
     store.prepareSourceMutation(file, original => {
       if (original === undefined) throw new Error(`Cannot update entry "${args.id}" — weekly file is missing.`);
       originalWeeklyContent = original;
-      split = splitWeekFile(originalWeeklyContent) ?? undefined;
-      if (!split) throw new Error(`Cannot update entry "${args.id}" — could not parse weekly file.`);
-      segments = splitEntrySegments(split.body);
-      targetIndex = segments.findIndex((segment) => {
-        // Read `created:` only from the segment's leading ```entry fence — the
-        // same rule extractEntryBlocks uses — so a `created:` line in entry prose
-        // can never identify the segment, however the metadata block is shaped.
-        const fence = segment.match(ENTRY_FENCE);
-        return fence !== null && parseEntryBlock(fence[1]).value.created === args.id;
-      });
-      if (targetIndex === -1) throw new Error(`Cannot update entry "${args.id}" — not found in weekly file.`);
-      const target = segments[targetIndex].match(ENTRY_FENCE)!;
-      originalMetadata = target[1];
-      if (replacementContent === undefined) {
-        metadataRange = entryMetadataRange(split.body, args.id);
-        if (!metadataRange) throw new Error(`Cannot update entry "${args.id}" — metadata not found in weekly file.`);
-        originalMetadata = split.body.slice(metadataRange.start, metadataRange.end);
-      }
+      const split = splitFrontMatter(original);
+      if (!split.present) throw new Error(`Cannot update entry "${args.id}" — could not parse weekly file.`);
+      weeklyBodyOffset = original.length - split.body.length;
+      range = entryRange(split.body, args.id);
+      if (!range) throw new Error(`Cannot update entry "${args.id}" — not found in weekly file.`);
+      originalMetadata = split.body.slice(range.metadataStart, range.metadataEnd);
       // Patch the current disk tags, including external edits not yet observed by
       // the watcher. Tolerant reads may drop malformed IDs; refuse to erase them
       // implicitly when a patch needs to preserve that list.
@@ -299,10 +289,10 @@ function updateEntry(store: Store, args: UpdateEntryArgs, now?: Date): UpdateEnt
       // before resolving references creates records: even valid YAML can contain
       // custom aliases that cannot safely survive replacement of a link list.
       const predictedIds = (refs: (string | NewProject | NewAction)[]) => refs.map(ref => linkId(ref, currentTime));
-      buildEntryBlock(args.id,
+      serializeEntryMetadata(args.id,
         args.projects !== undefined ? predictedIds(projectRefs) : mergeLinkIds(currentProjectIds, predictedIds(projectRefs), args.projectEdits?.remove ?? []),
         args.actions !== undefined ? predictedIds(actionRefs) : mergeLinkIds(currentActionIds, predictedIds(actionRefs), args.actionEdits?.remove ?? []),
-        content, originalMetadata, changedTags);
+        originalMetadata, changedTags);
     });
   }
 
@@ -314,17 +304,21 @@ function updateEntry(store: Store, args: UpdateEntryArgs, now?: Date): UpdateEnt
   const projectIds = args.projects !== undefined ? refs.projectIds : mergeLinkIds(currentProjectIds, refs.projectIds, args.projectEdits?.remove ?? []);
   const actionIds = args.actions !== undefined ? refs.actionIds : mergeLinkIds(currentActionIds, refs.actionIds, args.actionEdits?.remove ?? []);
 
-  if (fileChanged && split) {
-    const updatedBlock = buildEntryBlock(args.id, projectIds, actionIds, content, originalMetadata, changedTags);
-    let weeklyContent: string;
-    if (replacementContent === undefined && metadataRange && originalWeeklyContent !== undefined) {
-      const metadata = updatedBlock.match(/^```entry\n([\s\S]*?)```/)![1].replace(/\n/g, metadataRange.newline);
-      const bodyOffset = originalWeeklyContent.length - split.body.length;
-      weeklyContent = originalWeeklyContent.slice(0, bodyOffset + metadataRange.start) + metadata + originalWeeklyContent.slice(bodyOffset + metadataRange.end);
-    } else {
-      segments[targetIndex] = updatedBlock;
-      weeklyContent = split.frontMatter + '\n' + renderEntries(segments) + '\n';
+  if (range && originalWeeklyContent !== undefined) {
+    const {metadataStart, metadataEnd, bodyStart, end, newline, hasNext} = range;
+    const metadata = changedTags.length
+      ? serializeEntryMetadata(args.id, projectIds, actionIds, originalMetadata, changedTags).replace(/\n/g, newline)
+      : originalMetadata;
+    const source = originalWeeklyContent;
+    const slice = (start: number, finish?: number) =>
+      source.slice(weeklyBodyOffset + start, finish === undefined ? undefined : weeklyBodyOffset + finish);
+    let tail = slice(metadataEnd);
+    if (replacementContent !== undefined) {
+      const body = replacementContent.trimEnd();
+      tail = slice(metadataEnd, bodyStart) + (body ? newline + newline + body : '') +
+        newline + (hasNext ? newline : '') + slice(end);
     }
+    const weeklyContent = originalWeeklyContent.slice(0, weeklyBodyOffset + metadataStart) + metadata + tail;
     store.saveEntry(args.id, file, weeklyContent);
   }
   return { warning: descriptionWarning(store, 'notes', args.id, args.description), createdProjectIds: refs.createdProjectIds, createdActionIds: refs.createdActionIds };

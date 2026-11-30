@@ -3,6 +3,7 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { assertArtifactId } from './artifact-reference.js';
 
 type ManagedKind = 'file' | 'directory';
+export interface ManagedReadOptions {strictUtf8?: boolean}
 
 export function isManagedInstancePath(relativePath: string): boolean {
   return managedInstancePathKind(relativePath) !== undefined;
@@ -75,11 +76,13 @@ function checkComponents(canonicalRoot: string, rel: string, kind: ManagedKind, 
 }
 
 // Open without following a final symlink, and read only a regular file.
-function readRegularText(file: string): string {
+function readRegularText(file: string, strictUtf8?: boolean): string {
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     if (!fstatSync(fd).isFile()) throw pathError('EINVAL', 'Managed file is not a regular file', file);
-    return readFileSync(fd, 'utf8');
+    return strictUtf8
+      ? new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(readFileSync(fd))
+      : readFileSync(fd, 'utf8');
   } finally { closeSync(fd); }
 }
 
@@ -95,14 +98,14 @@ export function assertManagedPath(root: string, path: string, kind: ManagedKind,
   return checkComponents(canonicalRoot, rel, kind, allowMissing, path);
 }
 
-export function readManagedText(root: string, path: string): string {
-  return readRegularText(assertManagedPath(root, path, 'file'));
+export function readManagedText(root: string, path: string, options?: ManagedReadOptions): string {
+  return readRegularText(assertManagedPath(root, path, 'file'), options?.strictUtf8);
 }
 
 /** A synchronous directory scan can share validated ancestors. Each leaf is
  * still checked and opened without following symlinks, and its actual bytes
  * are read on every visit. The selected root is pinned for this scan. */
-export function createManagedReader(root: string): {
+export function createManagedReader(root: string, options?: ManagedReadOptions): {
   directory(path: string, allowMissing?: boolean): string;
   text(path: string): string;
 } {
@@ -120,6 +123,6 @@ export function createManagedReader(root: string): {
   };
   return {
     directory: (path, allowMissing = false) => checked(path, 'directory', allowMissing),
-    text: path => readRegularText(checked(path, 'file')),
+    text: path => readRegularText(checked(path, 'file'), options?.strictUtf8),
   };
 }

@@ -13,6 +13,9 @@ import { validateEntryContent, buildEntryBlock, renderEntries, splitEntrySegment
 import { resolveMarkdownSource } from './content-source.js';
 import type { ActionFrontMatter, ProjectFrontMatter } from '../../core/types.js';
 import { trackMutation } from '../../source/mutation-result.js';
+import { ENTRY_PREAMBLE } from '../../core/parser.js';
+import { stringifyYaml } from '../../core/yaml.js';
+import { serializeRecord } from '../../source/serialize.js';
 
 export interface NewProject {
   automations?: AutomationDeclarations;
@@ -139,18 +142,17 @@ function resolveRefs(store: Store, projects: (string | NewProject)[], actions: (
   const { existing: existingProjectIds, created: newProjects } = partitionRefs(projects);
   const { existing: existingActionIds, created: newActions } = partitionRefs(actions);
 
-  for (const project of newProjects) if (project.automations !== undefined) assertAutomationDeclarations(project.automations);
+  const automations = newProjects.map(project => project.automations === undefined ? undefined : assertAutomationDeclarations(project.automations));
 
-  for (const action of newActions) {
+  const recurrences = newActions.map(action => {
     if (action.delegation !== undefined) assertDelegation(action.delegation);
     assertScheduling(action);
     assertCalendarName(action.calendar);
     if (action.location !== undefined) assertLocationHandle(action.location);
-    if (action.recurrence) {
-      assertRecurrence(action.recurrence);
-      if (action.scheduled) throw new Error('A recurrence template cannot also have scheduled set.');
-    }
-  }
+    if (action.recurrence === undefined) return undefined;
+    if (action.scheduled) throw new Error('A recurrence template cannot also have scheduled set.');
+    return assertRecurrence(action.recurrence);
+  });
 
   // 2. Validate existing refs
   requireExisting(existingProjectIds, (id) => !!store.getProject(id), 'project');
@@ -182,7 +184,7 @@ function resolveRefs(store: Store, projects: (string | NewProject)[], actions: (
     const file = join(projectsDir, `${id}.md`);
 
     const fm: ProjectFrontMatter = { name: proj.name, created: formatTimestamp(currentTime) };
-    if (proj.automations !== undefined) fm.automations = structuredClone(proj.automations);
+    if (automations[i] !== undefined) fm.automations = automations[i];
     if (proj.related_projects && proj.related_projects.length > 0) fm.related_projects = proj.related_projects;
     store.saveProject(id, fm, projectBodies[i], file);
     store.addIndexEntry('projects', file, id, proj.description);
@@ -196,7 +198,7 @@ function resolveRefs(store: Store, projects: (string | NewProject)[], actions: (
 
     const fm: ActionFrontMatter = { name: act.name, created: formatTimestamp(currentTime) };
     if (act.delegation !== undefined) fm.delegation = assertDelegation(act.delegation);
-    if (act.recurrence) fm.recurrence = structuredClone(act.recurrence);
+    if (recurrences[i] !== undefined) fm.recurrence = recurrences[i];
     if (act.scheduled) fm.scheduled = act.scheduled;
     if (act.timezone) fm.timezone = act.timezone;
     if (act.duration) fm.duration = act.duration;
@@ -250,28 +252,32 @@ function capture(store: Store, args: CaptureArgs, now?: Date): CaptureResult {
   const refs = resolveEntityRefs(store, args.projects ?? [], args.actions ?? [], currentTime);
   const { projectIds: allProjectIds, actionIds: allActionIds, createdProjectIds, createdActionIds } = refs;
 
-  const entryBlock = buildEntryBlock(entryId, allProjectIds, allActionIds, content);
+  const entryBlock = (newline?: string) => buildEntryBlock(entryId, allProjectIds, allActionIds, content, newline);
 
   store.saveEntry(entryId, weekFilePath, fileContent => {
     let weeklyContent: string;
     if (fileContent !== undefined) {
-      // Prepend the new entry, then re-render every existing entry so the whole
-      // file stays canonical. Re-splitting (rather than splicing the old body in
-      // verbatim) restores each entry's `---` preamble, so files written by older
-      // versions self-heal to canonical form on the next capture.
       const split = splitWeekFile(fileContent);
       if (split) {
-        weeklyContent = split.frontMatter + '\n' + renderEntries([entryBlock, ...splitEntrySegments(split.body)]) + '\n';
+        const preambles = [...split.body.matchAll(new RegExp(ENTRY_PREAMBLE.source, 'gm'))];
+        const first = preambles[0];
+        // Splice into an existing weekly file without reprinting other entries.
+        // Keep the legacy repair for missing or padded entry preambles.
+        if (first && preambles.every(match => /^---\r?\n$/.test(match[0])) &&
+            !split.body.slice(0, first.index).trimStart().startsWith('```entry')) {
+          const eol = first[0].endsWith('\r\n') ? '\r\n' : '\n';
+          const entry = renderEntries([entryBlock(eol)], eol);
+          return split.frontMatter + split.body.slice(0, first.index) + entry + eol + eol + split.body.slice(first.index);
+        }
+        const header = split.frontMatter.endsWith('\n') ? split.frontMatter : split.frontMatter + '\n';
+        weeklyContent = header + '\n' + renderEntries([entryBlock(), ...splitEntrySegments(split.body)]) + '\n';
       } else {
         // No recognizable front matter — keep any existing entries as the body.
-        weeklyContent = renderEntries([entryBlock, ...splitEntrySegments(fileContent)]) + '\n';
+        weeklyContent = renderEntries([entryBlock(), ...splitEntrySegments(fileContent)]) + '\n';
       }
     } else {
-      // Create new weekly file with front matter
-      const sunday = getSunday(entryTime);
-      const weekNum = getWeekNumber(entryTime);
-      const weekFrontMatter = `---\nweek: ${weekNum}\nweek_start: ${mondayStr}\nweek_end: ${formatDate(sunday)}\n---\n`;
-      weeklyContent = weekFrontMatter + '\n' + renderEntries([entryBlock]) + '\n';
+      const metadata = stringifyYaml({week: getWeekNumber(entryTime), week_start: mondayStr, week_end: formatDate(getSunday(entryTime))});
+      weeklyContent = serializeRecord(metadata, renderEntries([entryBlock()]));
     }
 
     return weeklyContent;

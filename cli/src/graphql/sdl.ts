@@ -108,6 +108,16 @@ const mutationError = `
   "Null on success. Consolidated agent-readable failures or warnings, with confirmed saved effects and recovery guidance for partial writes. Also retained in extensions.mutations when omitted."
   error: String
 `;
+const deletionFields = `
+  "Exact saved record ID, without the handle prefix."
+  id: ID!
+  "Canonical handle of the record being checked or deleted."
+  handle: String!
+  "Incoming references grouped by source, field, and exact target, including owned attachments."
+  backlinks("Nonnegative references to skip." offset: Int = 0, "Maximum references, 1 through 100." limit: Int = 20): ManagedBacklinkPage!
+  "Available tools for editing the reported references."
+  recovery: String
+`;
 const recurrenceFields = `
   "Authored start: YYYY-MM-DD for all-day, or YYYY-MM-DDTHH:mm wall time for timed recurrence."
   dtstart: String!
@@ -446,10 +456,12 @@ export function graphQLSDL(): string {
       "Prefix for completed Calendar event titles; defaults to ✓ followed by a space. Set with UpdateInstanceInput.settings.doneEventTitlePrefix."
       doneEventTitlePrefix: String!
     }
-    "Instance-owned webapp navigation. An absent declaration reads as an empty sidebar."
+    "Instance-owned webapp settings. Absent lists read as empty."
     type WebappSettings {
       "Ordered sidebar sections."
       sidebar: [WebappSidebarSection!]!
+      "Additional URL schemes allowed in rendered Markdown and its inline HTML."
+      allowedLinkSchemes: [String!]!
     }
     "A sidebar group with an optional heading."
     type WebappSidebarSection {
@@ -921,6 +933,143 @@ export function graphQLSDL(): string {
       "Eligible saved artifacts, using the same filters as Query.artifacts."
       artifacts: ArtifactWhere
     }
+    "Select saved records in one explicitly identified instance and replace text in their Markdown bodies."
+    input BulkMarkdownEditInput {
+      "Canonical instance path from Query.instances."
+      instancePath: String!
+      "Supply at least one kind. An empty filter for a kind selects all its saved records."
+      select: SearchWhere!
+      "One literal string or regular expression."
+      find: BulkMarkdownFind!
+      "Text to substitute for each match. An empty value removes matches. Regex edits can reuse captures with $1 or $<name>."
+      replacement: String!
+    }
+    "Exactly one nonempty match expression."
+    input BulkMarkdownFind @oneOf {
+      "Exact, case-sensitive text."
+      literal: String
+      "An ECMAScript regular expression without delimiters or flags, applied to each body."
+      regex: String
+    }
+    "One proposed Markdown body replacement."
+    type BulkMarkdownChange {
+      "Canonical record handle."
+      handle: String!
+      "Canonical absolute path of the containing source file."
+      filePath: String!
+      "Up to 2,048 UTF-16 code units before replacement. Omit offset to start near the first change."
+      before("Nonnegative UTF-16 offset in the original body." offset: Int): String!
+      "Up to 2,048 UTF-16 code units after replacement. Omit offset to start near the first change."
+      after("Nonnegative UTF-16 offset in the proposed body." offset: Int): String!
+      "Starting UTF-16 offset used when before or after omits offset."
+      textOffset: Int!
+      "Original body length in UTF-16 code units."
+      beforeLength: Int!
+      "Proposed body length in UTF-16 code units."
+      afterLength: Int!
+      "Whether the default before or after excerpt omits part of the body."
+      textTruncated: Boolean!
+    }
+    "A page of proposed Markdown body replacements."
+    type BulkMarkdownChangePage {
+      "Changes on this page, in stable plan order."
+      nodes: [BulkMarkdownChange!]!
+      "Number of changes skipped."
+      offset: Int!
+      "Number of changes returned."
+      count: Int!
+      "All proposed changes before pagination."
+      totalCount: Int!
+    }
+    "Read-only preview of a bulk Markdown find-and-replace."
+    type BulkMarkdownEditPreview {
+      "Plan ID, or null when the edit has blockers or would make no changes."
+      planId: ID
+      "Number of saved records whose Markdown bodies would change."
+      affectedRecords: Int!
+      "Number of files whose Markdown bodies would change."
+      affectedFiles: Int!
+      "Problems that must be resolved before applying."
+      blockers: [String!]!
+      "Before-and-after text for the affected records."
+      changes("Nonnegative number of changes to skip." offset: Int = 0, "Maximum changes, 1 through 100." limit: Int = 20): BulkMarkdownChangePage!
+    }
+    "Confirmed results of applying a bulk Markdown edit."
+    type BulkMarkdownEditPayload {
+      "Number of saved records changed."
+      changedRecords: Int!
+      "Number of distinct source files changed."
+      changedFiles: Int!
+      ${mutationError}
+    }
+    "Saved record kinds that can be deleted."
+    enum DeletableRecordKind {
+      "An entry stored in a weekly Markdown file."
+      ENTRY
+      "A saved project."
+      PROJECT
+      "A saved action or recurrence template."
+      ACTION
+      "A saved artifact."
+      ARTIFACT
+    }
+    "Kind of source that authored an incoming reference."
+    enum ManagedBacklinkSourceKind {
+      "A saved entry."
+      ENTRY
+      "A saved project."
+      PROJECT
+      "A saved action or recurrence template."
+      ACTION
+      "A saved artifact."
+      ARTIFACT
+      "The selected instance's manifest or instructions."
+      INSTANCE
+    }
+    "An incoming managed reference from Markdown, typed metadata, or instance settings."
+    type ManagedBacklink {
+      "Kind of the record or instance that authored the reference."
+      sourceKind: ManagedBacklinkSourceKind!
+      "Handle of the source that authored the reference."
+      handle: String!
+      "Absolute server path of the source file."
+      filePath: String!
+      "Authored field containing the reference."
+      field: String!
+      "Exact referenced record or attachment handle."
+      targetHandle: String!
+    }
+    "A page of managed incoming references."
+    type ManagedBacklinkPage {
+      "Canonical handle used to inspect incoming references."
+      handle: String!
+      "Whether all relevant source could be checked."
+      complete: Boolean!
+      "Why the reference observation is incomplete, or null when complete."
+      issue: String
+      "References on this page."
+      nodes: [ManagedBacklink!]!
+      "Number of references skipped."
+      offset: Int!
+      "Number of references returned."
+      count: Int!
+      "Total references observed before pagination."
+      totalCount: Int!
+    }
+    "Read-only check of whether a saved record can be deleted."
+    type DeleteRecordCheck {
+      ${deletionFields}
+      "Null when the check completed and no blockers were found."
+      blocker: String
+    }
+    "Result of guarded record deletion."
+    type DeleteRecordPayload {
+      ${deletionFields}
+      "Whether the record removal was confirmed. Inspect the mutation receipt for other saved effects."
+      deleted: Boolean!
+      "Null on success. Explains a blocker or a write failure."
+      error: String
+    }
     "One explicit ordering strategy across eligible records. Semantic ranking changes order, not filter membership or totalCount; it never falls back to regex."
     input SearchRanking @oneOf {
       "Natural-language information need, 1 through 4000 characters. Requires the local embedding model and ranks by each record's best passage similarity."
@@ -978,7 +1127,7 @@ export function graphQLSDL(): string {
       record: LinkTarget
     }
     ${systemInfoSDL}
-    "Read-only access. System information, introspection, instances, activeInstance and geocodeAddress work without a selection; record queries use the selected instance."
+    "Read-only access. System information, introspection, instances, activeInstance and geocodeAddress work without a selection. Bulk Markdown previews specify an instance. Other record queries use the selected instance."
     type Query {
       "Inspect system operation and integrations without selecting or loading an instance. Only selected sections are probed."
       systemInfo: SystemInfo!
@@ -1008,6 +1157,23 @@ export function graphQLSDL(): string {
       actions(${relation('Action')}): ActionPage!
       "Saved artifacts in the active instance."
       artifacts(${relation('Artifact')}): ArtifactPage!
+      "Preview one literal or regex replacement in saved Markdown bodies. The daemon must be able to observe the selected instance and its source files."
+      previewBulkMarkdownEdit("Instance, record filters, match expression, and replacement text." input: BulkMarkdownEditInput!): BulkMarkdownEditPreview
+      "Read another page of a previously prepared preview. Generate a new preview if the plan has expired."
+      bulkMarkdownEditPreview("Plan ID returned by Query.previewBulkMarkdownEdit." planId: ID!): BulkMarkdownEditPreview
+      "List managed incoming references to a saved record or attachment in the selected instance. Returns null when the target is confirmed absent."
+      backlinks(
+        "Exact record or attachment handle."
+        handle: String!
+        "For an artifact record handle, include incoming references to its attachments."
+        includeAttachments: Boolean = false
+        "Nonnegative references to skip."
+        offset: Int = 0
+        "Maximum references, 1 through 100."
+        limit: Int = 20
+      ): ManagedBacklinkPage
+      "Check incoming managed references and other deletion blockers for a saved record in the active instance."
+      recordDeletionCheck("Saved record type." kind: DeletableRecordKind!, "Exact saved record ID." id: ID!): DeleteRecordCheck
       "Unified search across saved entities. Apply existing per-entity filters, including regex, before one global ordering and page. Choose rankBy.semantic explicitly for natural-language ranking; field ordering requires no model. Semantic ranking never changes filter membership or falls back to regex. Attachment bytes and unsaved recurrence projections are excluded."
       search(
         "Per-entity eligibility filters. Omit or use {} for all saved kinds; specifying groups selects only those kinds."
@@ -1024,9 +1190,9 @@ export function graphQLSDL(): string {
     type Instance {
       "Persistent instance ID; paths disambiguate duplicated IDs."
       id: ID!
-      "Display name."
+      "Display name. Edit with UpdateInstanceInput.name."
       name: String
-      "One-line instance description."
+      "Instance discovery summary. Edit with UpdateInstanceInput.description."
       description: String
       "Canonical absolute data-directory path on this server."
       path: String!
@@ -1040,7 +1206,7 @@ export function graphQLSDL(): string {
       automationLog("Retained execution filters." where: AutomationRunWhere, "Nonnegative runs to skip." offset: Int = 0, "Maximum runs, 1 through 100." limit: Int = 20): AutomationRunPage!
       "Execution configuration and selectable models for this instance."
       execution: Execution!
-      "Per-instance instructions authored by the user. Read when entering the instance. Set at creation or replace with UpdateInstanceInput.body."
+      "Per-instance instructions authored by the user. Read when entering the instance. Set at creation or replace with UpdateInstanceInput.body or bodyFile."
       body: String!
       "Included by startup discovery, .aside configuration, or --dir; selection does not change membership."
       workspace: Boolean!
@@ -1373,6 +1539,8 @@ export function graphQLSDL(): string {
     input WebappSettingsInput {
       "Replace the complete ordered sidebar; [] clears, omission preserves, and null is not accepted."
       sidebar: [SidebarSectionInput!]
+      "Replace additional URL scheme names for rendered Markdown. Supply names without colons. Use [] to clear. Omit to preserve. Null is rejected."
+      allowedLinkSchemes: [String!]
     }
     "One ordered sidebar group with an optional heading."
     input SidebarSectionInput {
@@ -1390,13 +1558,16 @@ export function graphQLSDL(): string {
       "Nonblank content target. Exclusive with timeline."
       entity: String
     }
-    "Update selected instance instructions, settings, and automations while preserving its identity."
+    "Update the selected instance's display metadata, instructions, settings, and automations. Its durable ID is preserved."
     input UpdateInstanceInput {
+      "Nonblank display name. Omit to preserve it."
+      name: String
+      "Nonblank discovery summary. Omit to preserve it."
+      description: String
       ${automationsInput(true)}
       "Edit effective settings; omit or null preserves them."
       settings: InstanceSettingsInput
-      "Replace per-instance instructions with user-authored text. Omit to preserve; empty text clears; null is not accepted."
-      body: String
+      ${bodyInput(true)}
     }
     "Instance update result."
     type InstancePayload {
@@ -1508,6 +1679,8 @@ export function graphQLSDL(): string {
 
     "Operations with effects. Top-level fields execute serially, without a transaction: earlier writes survive later failures. Inspect extensions.mutations and never blindly retry after an uncertain transport result."
     type Mutation {
+      "Apply a reviewed bulk Markdown replacement. A stale or expired preview must be regenerated."
+      applyBulkMarkdownEdit("Plan ID returned by Query.previewBulkMarkdownEdit." planId: ID!): BulkMarkdownEditPayload
       "Dispatch an action delegation immediately, bypassing its schedule. Leaves a projected occurrence unsaved until its first edit. Templates require an occurrence ID. Concurrent launches for one action are rejected. Successful exits mark the action done even if its fields or lifecycle changed during the run."
       runDelegation("Exact saved or projected action ID." id: ID!): AutomationRun
       "Open the requested view in the host default browser for local CLI/stdio; HTTP MCP returns its public URL with outcome RETURNED. Browser-launch failure returns UNAVAILABLE."
@@ -1522,8 +1695,8 @@ export function graphQLSDL(): string {
       createInstance("New instance location, identity, and optional instructions." input: CreateInstanceInput!): CreateInstancePayload
       "Edit or materialize one recurrence occurrence by immutable identity; creates no entry and leaves the template unchanged. A new saved ID uses the creation date and resulting name, not the original occurrence date."
       updateOccurrence("Exact occurrence and desired edits." input: UpdateOccurrenceInput!): ActionPayload
-      "Edit instance instructions, named automations, webapp settings, or Calendar title prefixes; omitted fields are preserved."
-      updateInstance("Supported settings; omitted fields are preserved." input: UpdateInstanceInput!): InstancePayload
+      "Edit the selected instance's name, description, instructions, settings, or named automations. Omitted fields are preserved."
+      updateInstance("Desired instance changes." input: UpdateInstanceInput!): InstancePayload
       "Save a timestamped entry and link or create projects/actions in that context."
       capture("Entry content, summary, and optional project/action links." input: CaptureInput!): CapturePayload
       "Edit entry content, summary, or complete tag sets; can create newly linked projects/actions."
@@ -1536,6 +1709,10 @@ export function graphQLSDL(): string {
       createArtifact("Artifact metadata, content, and optional file imports." input: CreateArtifactInput!): ArtifactPayload
       "Update an artifact's current content, metadata, or attachments while retaining its handle."
       updateArtifact("Exact saved artifact ID." id: ID!, "Desired artifact changes." input: UpdateArtifactInput!): ArtifactPayload
+      ${['Entry', 'Project', 'Action', 'Artifact'].map(type => `
+        "Delete a saved ${type.toLowerCase()} from the active instance after rechecking incoming managed references. Returns backlinks and editing guidance when blocked."
+        delete${type}("Exact saved ${type.toLowerCase()} ID." id: ID!): DeleteRecordPayload
+      `).join('\n')}
     }
   `;
 }

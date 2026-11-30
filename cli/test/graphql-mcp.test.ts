@@ -16,8 +16,8 @@ describe.skipIf(!existsSync(bundle))('bundled MCP GraphQL mode', () => {
   let workspace: string;
   let daemonDirectory: string;
   let env: Record<string, string>;
-  const read = async (name: string, document: string, variables?: Record<string, unknown>) => {
-    const reply = await graph.callTool({ name, arguments: { document, variables } });
+  const read = async (name: string, document: string, variables?: Record<string, unknown>, client = graph) => {
+    const reply = await client.callTool({ name, arguments: { document, variables } });
     const block = (reply.content as any[]).find(item => item.type === 'text');
     const result = JSON.parse(block.text);
     expect(reply.structuredContent).toEqual(result);
@@ -170,15 +170,72 @@ describe.skipIf(!existsSync(bundle))('bundled MCP GraphQL mode', () => {
     expect(invalid.errors[0].message).toContain('Cannot query field');
   });
 
-  it('exposes reciprocal project relations and typed direct links over MCP', async () => {
+  it('previews and applies a cross-kind Markdown replacement without changing selection', async () => {
+    const created = await read('mutate', `mutation {
+      capture(input: {content: "Entry bulk-draft-42", description: "bulk-draft-42",
+        projects: [{create: {name: "bulk-draft-42 project", description: "Project", body: "Project bulk-draft-42"}}]}) {
+        entry { id handle filePath } createdProjects { id handle filePath }
+      }
+    }`);
+    expect(created.isError).toBe(false);
+    const {entry, createdProjects: [project]} = created.data.capture;
+    const originals = [entry.filePath, project.filePath].map(path => readFileSync(path, 'utf8'));
+    const instances = await read('query', '{ activeInstance { path } instances { name path } }', undefined, cold);
+    expect(instances.data.activeInstance).toBeNull();
+    const instancePath = instances.data.instances.find((instance: {name: string}) => instance.name === 'MCP GraphQL').path;
+
+    const changeFields = 'offset count totalCount nodes { handle filePath before after textTruncated }';
+    const previewResult = await read('query', `query($input: BulkMarkdownEditInput!) {
+      previewBulkMarkdownEdit(input: $input) {
+        planId affectedRecords affectedFiles blockers changes(limit: 1) { ${changeFields} }
+      }
+    }`, {input: {
+      instancePath, select: {entries: {ids: [entry.id]}, projects: {ids: [project.id]}},
+      find: {regex: 'bulk-draft-(\\d+)'}, replacement: 'bulk-ready-$1',
+    }}, cold);
+    expect(previewResult.isError).toBe(false);
+    const preview = previewResult.data.previewBulkMarkdownEdit;
+    expect(preview).toMatchObject({planId: expect.any(String), affectedRecords: 2, affectedFiles: 2, blockers: [],
+      changes: {offset: 0, count: 1, totalCount: 2}});
+    const nextPage = await read('query', `query($planId: ID!) {
+      bulkMarkdownEditPreview(planId: $planId) { changes(offset: 1, limit: 1) { ${changeFields} } }
+    }`, {planId: preview.planId}, cold);
+    expect(nextPage.isError).toBe(false);
+    const second = nextPage.data.bulkMarkdownEditPreview.changes;
+    expect(second).toMatchObject({offset: 1, count: 1, totalCount: 2});
+    expect([...preview.changes.nodes, ...second.nodes]).toEqual(expect.arrayContaining([
+      {handle: entry.handle, filePath: entry.filePath, before: 'Entry bulk-draft-42', after: 'Entry bulk-ready-42', textTruncated: false},
+      {handle: project.handle, filePath: project.filePath, before: 'Project bulk-draft-42', after: 'Project bulk-ready-42', textTruncated: false},
+    ]));
+    expect([entry.filePath, project.filePath].map(path => readFileSync(path, 'utf8'))).toEqual(originals);
+
+    const applied = await read('mutate', `mutation($planId: ID!) {
+      applyBulkMarkdownEdit(planId: $planId) { changedRecords changedFiles error }
+    }`, {planId: preview.planId}, cold);
+    expect(applied.isError).toBe(false);
+    expect(applied.data.applyBulkMarkdownEdit).toEqual({changedRecords: 2, changedFiles: 2, error: null});
+    expect(applied.extensions.mutations).toEqual([{operation: 'applyBulkMarkdownEdit', error: null, changes: expect.arrayContaining([
+      expect.objectContaining({kind: 'entry', id: entry.id, path: entry.filePath, effect: 'UPDATED'}),
+      expect.objectContaining({kind: 'project', id: project.id, path: project.filePath, effect: 'UPDATED'}),
+    ])}]);
+    const after = await read('query', `query($entry: ID!, $project: ID!) {
+      entry(id: $entry) { description content } project(id: $project) { name body }
+    }`, {entry: entry.id, project: project.id});
+    expect(after.data).toEqual({entry: {description: 'bulk-draft-42', content: 'Entry bulk-ready-42'},
+      project: {name: 'bulk-draft-42 project', body: 'Project bulk-ready-42'}});
+    expect((await read('query', '{ activeInstance { path } }', undefined, cold)).data.activeInstance).toBeNull();
+  });
+
+  it('exposes reciprocal project relations and both direct and managed backlinks over MCP', async () => {
     const created = await read('mutate', `mutation {
       capture(input: {content: "Relationship context", description: "Relationships",
         projects: [{create: {name: "Link overview", description: "Overview"}}, {create: {name: "Link detail", description: "Detail"}}]
-      }) { entry { id } createdProjects { id } }
+      }) { entry { id filePath } createdProjects { id filePath } }
     }`);
     expect(created.isError).toBe(false);
-    const [overview, detail] = created.data.capture.createdProjects.map((project: {id: string}) => project.id);
-    const entry = created.data.capture.entry.id;
+    const {entry: {id: entry, filePath: entryPath}, createdProjects: [{id: overview}, {id: detail, filePath: detailPath}]} = created.data.capture;
+    const overviewHandle = `#project/${overview}`;
+    const backlinkFields = 'count totalCount offset nodes {sourceKind handle filePath field targetHandle}';
     const updated = await read('mutate', `mutation {
       outgoing: updateProject(id: "${overview}", input: {relatedProjects: {upsert: [{project: "${detail}", description: "Discover detail"}]}}) { project { id } }
       incoming: updateProject(id: "${detail}", input: {relatedProjects: {upsert: [{project: "${overview}", description: "Discover overview"}]}}) { project { id } }
@@ -191,11 +248,102 @@ describe.skipIf(!existsSync(bundle))('bundled MCP GraphQL mode', () => {
         backlinks { count nodes { __typename ... on Entry { id } } }
       }
       entry(id: "${entry}") { links { count totalCount nodes { __typename ... on Project { id } } } }
+      backlinks(handle: "${overviewHandle}") {handle complete issue ${backlinkFields}}
+      secondPage: backlinks(handle: "${overviewHandle}", offset: 1, limit: 1) {${backlinkFields}}
     }`);
     expect(linked.isError).toBe(false);
     expect(linked.data.project.relatedProjects).toEqual({count: 1, totalCount: 1, nodes: [{project: {id: detail}, direction: 'BIDIRECTIONAL', outgoingDescription: 'Discover detail', incomingDescription: 'Discover overview'}]});
     expect(linked.data.project.backlinks).toEqual({count: 1, nodes: [{__typename: 'Entry', id: entry}]});
     expect(linked.data.entry.links).toEqual({count: 1, totalCount: 1, nodes: [{__typename: 'Project', id: overview}]});
+    const managed = linked.data.backlinks;
+    expect(managed).toMatchObject({handle: overviewHandle, complete: true, issue: null, offset: 0, count: 3, totalCount: 3});
+    expect(managed.nodes).toEqual(expect.arrayContaining([
+      {sourceKind: 'ENTRY', handle: `#entry/${entry}`, filePath: entryPath, field: 'content', targetHandle: overviewHandle},
+      {sourceKind: 'ENTRY', handle: `#entry/${entry}`, filePath: entryPath, field: 'projects', targetHandle: overviewHandle},
+      {sourceKind: 'PROJECT', handle: `#project/${detail}`, filePath: detailPath, field: 'related_projects', targetHandle: overviewHandle},
+    ]));
+    expect(linked.data.secondPage).toEqual({offset: 1, count: 1, totalCount: 3, nodes: managed.nodes.slice(1, 2)});
+
+    const blocked = await read('mutate', `mutation($id: ID!) {deleteProject(id: $id) {deleted backlinks {${backlinkFields}}}}`, {id: overview});
+    expect(blocked.isError).toBe(true);
+    expect(blocked.data.deleteProject).toMatchObject({deleted: false,
+      backlinks: {offset: 0, count: 3, totalCount: 3, nodes: managed.nodes}});
+    expect(blocked.extensions.mutations).toEqual([{
+      operation: 'deleteProject', error: expect.stringContaining('3 incoming references'), changes: [],
+    }]);
+  });
+
+  it('scopes artifact backlinks and removes an artifact after bulk Markdown cleanup', async () => {
+    const source = join(workspace, 'retired-support.txt');
+    writeFileSync(source, 'Attachment content');
+    const created = await read('mutate', `mutation($source: String!) {
+      createArtifact(input: {name: "Deletion workflow fixture", description: "Deletion workflow fixture", body: "Retired material",
+        attachments: [{source: $source, filename: "extra"}]}) {
+        artifact { id handle filePath attachments { handle filePath } }
+      }
+    }`, {source});
+    expect(created.isError).toBe(false);
+    const artifact = created.data.createArtifact.artifact;
+    const [attachment] = artifact.attachments;
+    const linked = await read('mutate', `mutation($body: String!) {
+      capture(input: {content: $body, description: "Reference for deletion"}) {
+        entry { id handle filePath }
+      }
+    }`, {body: `Retired links ${artifact.handle} and ${attachment.handle}`});
+    expect(linked.isError).toBe(false);
+    const entry = linked.data.capture.entry;
+    const backlinkFields = 'totalCount nodes {targetHandle}';
+    const references = await read('query', `query($artifact: String!, $attachment: String!) {
+      artifact: backlinks(handle: $artifact) {${backlinkFields}}
+      withAttachments: backlinks(handle: $artifact, includeAttachments: true) {${backlinkFields}}
+      attachment: backlinks(handle: $attachment) {${backlinkFields}}
+    }`, {artifact: artifact.handle, attachment: attachment.handle});
+    expect(references.isError).toBe(false);
+    expect(references.data).toEqual({
+      artifact: {totalCount: 1, nodes: [{targetHandle: artifact.handle}]},
+      withAttachments: {totalCount: 2, nodes: [{targetHandle: artifact.handle}, {targetHandle: attachment.handle}]},
+      attachment: {totalCount: 1, nodes: [{targetHandle: attachment.handle}]},
+    });
+    const fields = 'backlinks {totalCount nodes {handle filePath field targetHandle}}';
+    const inspect = await read('query', `query($id: ID!) {recordDeletionCheck(kind: ARTIFACT, id: $id) { ${fields} }}`, {id: artifact.id});
+    expect(inspect.isError).toBe(false);
+    expect(inspect.data.recordDeletionCheck.backlinks).toMatchObject({totalCount: 2, nodes: [
+      {handle: entry.handle, filePath: entry.filePath, targetHandle: artifact.handle},
+      {handle: entry.handle, filePath: entry.filePath, targetHandle: attachment.handle},
+    ]});
+    const deletion = `mutation($id: ID!) {deleteArtifact(id: $id) {deleted error recovery ${fields}}}`;
+    const blocked = await read('mutate', deletion, {id: artifact.id});
+    expect(blocked.isError).toBe(true);
+    expect(blocked.data.deleteArtifact).toMatchObject({deleted: false, backlinks: {totalCount: 2}});
+    expect(blocked.data.deleteArtifact.recovery).toContain('previewBulkMarkdownEdit');
+    expect(blocked.data.deleteArtifact.recovery).toContain('applyBulkMarkdownEdit');
+    expect(blocked.extensions.mutations).toEqual([{
+      operation: 'deleteArtifact', error: blocked.data.deleteArtifact.error, changes: [],
+    }]);
+    expect(existsSync(artifact.filePath)).toBe(true);
+    const instancePath = realpathSync(dir);
+    const preview = await read('query', `query($input: BulkMarkdownEditInput!) {
+      previewBulkMarkdownEdit(input: $input) {planId affectedRecords}
+    }`, {input: {instancePath, select: {entries: {ids: [entry.id]}},
+      find: {regex: `${artifact.handle}(?:/extra)?`}, replacement: ''}});
+    expect(preview.data.previewBulkMarkdownEdit).toMatchObject({planId: expect.any(String), affectedRecords: 1});
+    const apply = await read('mutate', `mutation($id: ID!) {applyBulkMarkdownEdit(planId: $id) {changedRecords error}}`,
+      {id: preview.data.previewBulkMarkdownEdit.planId});
+    expect(apply.data.applyBulkMarkdownEdit).toEqual({changedRecords: 1, error: null});
+    const removed = await read('mutate', deletion, {id: artifact.id});
+    expect(removed.isError).toBe(false);
+    expect(removed.data.deleteArtifact).toMatchObject({deleted: true, error: null, backlinks: {totalCount: 0}});
+    expect(removed.extensions.mutations[0].changes).toContainEqual(
+      expect.objectContaining({kind: 'artifact', id: artifact.id, effect: 'REMOVED', path: artifact.filePath}));
+    expect(existsSync(artifact.filePath)).toBe(false);
+    expect(existsSync(attachment.filePath)).toBe(false);
+    expect(readFileSync(source, 'utf8')).toBe('Attachment content');
+    const missing = await read('query', `query($artifact: String!, $attachment: String!) {
+      artifact: backlinks(handle: $artifact) {totalCount}
+      attachment: backlinks(handle: $attachment) {totalCount}
+    }`, {artifact: artifact.handle, attachment: attachment.handle});
+    expect(missing.isError).toBe(false);
+    expect(missing.data).toEqual({artifact: null, attachment: null});
   });
 
   it('exposes validation, calendar information, and navigation through GraphQL over MCP', async () => {

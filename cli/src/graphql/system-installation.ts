@@ -104,7 +104,7 @@ export async function collectSystemInstallation(options: SystemInstallationOptio
     ])};
   }
   const runner = options.context?.runner ?? statusRunner(signal);
-  const snapshot = await inspectPluginStatus({...context, out: () => {}, readTree: boundedTree(signal, deadline), runner: (command, args, input) => {
+  const snapshot = await inspectPluginStatus({...context, reportDaemonPath: true, out: () => {}, readTree: boundedTree(signal, deadline), runner: (command, args, input) => {
     signal.throwIfAborted();
     if (Date.now() >= deadline) throw new Error('Installation status inspection timed out.');
     return abortable(runner(command, args, {...input, cwd: input?.cwd ?? context.cwd}), signal);

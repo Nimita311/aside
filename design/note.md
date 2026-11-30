@@ -4,7 +4,7 @@ The note is the primary capture surface and source of truth for all time-bound i
 
 ## Properties
 
-- **Add-only.** New entries are added to the top of the file. Existing entries may be amended within the same conversation but are not deleted. The note is a paper trail.
+- **Paper trail.** New entries are added to the top of the file. Existing entries may be amended within the same conversation.
 - **Reverse chronological.** Entries are ordered latest first within each file, for easy human browsing.
 - **Human-readable.** The user reads the files directly, outside of chat. Format must be scannable.
 - **Concise.** Entries capture only key information in complete, natural sentences.
@@ -94,15 +94,15 @@ Need to coordinate with #project/2026-04-15-infra on #action/2026-05-02-deploy-d
 
 By default, one conversation produces one entry. The agent may amend the entry's content and metadata over the course of the conversation — the agent should use best judgement and propose changes for user confirmation. If the user requests a new entry within the same conversation, the agent creates one with the current timestamp, placing it in the correct weekly file.
 
-Entries stay on the record once written. Older entries remain as written; later corrections and developments are captured in new entries referencing the originals.
+Capture later corrections and developments in new entries referencing the originals. Explicit removal follows the [record deletion rules](runtime.md#bulk-edits).
 
 ### Metadata Fields
 
 - `created`: ISO 8601 with minute precision (`YYYY-MM-DDTHH:MM`) — when the entry was created. Also serves as the entry ID.
-- `projects`: YAML inline list of project IDs — the authoritative project associations for this entry
-- `actions`: YAML inline list of action IDs — the authoritative action associations for this entry
+- `projects`: YAML list of project IDs — the authoritative project associations for this entry
+- `actions`: YAML list of action IDs — the authoritative action associations for this entry
 
-Metadata values are plain strings with no prefix or sigil. The YAML key provides the type context. Always use inline list syntax (`[a, b]`). Omit fields that are empty — only `created` is required.
+Metadata values are plain strings with no prefix or sigil. The YAML key provides the type context. Tag lists accept flow and block syntax. Omit fields that are empty — only `created` is required.
 
 Typical entry: one project, zero or one action, zero entry references. Multiple associations are supported but uncommon. Typically one conversation produces one entry.
 

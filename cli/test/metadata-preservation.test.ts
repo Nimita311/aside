@@ -209,7 +209,7 @@ describe('unmanaged record metadata', () => {
     const saved = readFileSync(file, 'utf8');
     expect(saved.startsWith(beforeTarget)).toBe(true);
     expect(saved.endsWith(afterTarget)).toBe(true);
-    expect(saved.slice(beforeTarget.length, -afterTarget.length)).toContain(`projects: [ ${projectId} ]`);
+    expect(saved.slice(beforeTarget.length, -afterTarget.length)).toContain(`projects: [${projectId}]`);
     expect(saved).toContain('# metadata comment');
     expect(store.getEntries().find(entry => entry.meta.created === entryId)?.meta.projects).toEqual([projectId]);
     const beforeNoop = saved;

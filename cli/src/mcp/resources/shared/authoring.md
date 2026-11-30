@@ -2,6 +2,7 @@
 
 - In record content, keep key information in complete, natural sentences. Write as the note's owner:
   the user when assisting, yourself for your own notes. Use first person sparingly.
+- Write in GitHub Flavored Markdown. Use GitHub comment style for entries and document style for all other Markdown bodies.
 - Use lists, tables, Mermaid diagrams, HTML, or iframe webpage embeds in Markdown for readable, expressive content.
   Scripts and event handlers in Markdown are unsupported; HTML pages run scripts inside sandboxed iframes.
 - Inline startup JavaScript and CSS in HTML attachments. Aside installs the SDK before page scripts run.

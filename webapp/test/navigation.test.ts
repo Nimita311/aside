@@ -97,6 +97,27 @@ describe('native navigation controls', () => {
     expect(card.querySelector('a[target="_blank"]')?.getAttribute('href')).toBe('https://example.com/#entry/2026-05-22T15:30');
   });
 
+  it('lets configured app links use native navigation', () => {
+    const options = opts();
+    options.allowedLinkSchemes = ['issue-tracker', 'other-app'];
+    const content = 'See [**Issue**](issue-tracker://tickets/123?one=1&amp;two=2 "Sample") or <other-app:open/42>. '
+      + '<a href="other-app:open/43">HTML link</a>. '
+      + 'Bare issue-tracker://tickets/456 and `issue-tracker://tickets/789`.';
+    const card = renderEntry({ ...entry, content }, options, document.createElement('main'));
+    const links = Array.from(card.querySelectorAll<HTMLAnchorElement>('.rendered-content a[href]'));
+    expect(links.map(link => link.getAttribute('href'))).toEqual([
+      'issue-tracker://tickets/123?one=1&two=2', 'other-app:open/42', 'other-app:open/43',
+    ]);
+    expect(links[0].querySelector('strong')?.textContent).toBe('Issue');
+    expect(links[0].title).toBe('Sample');
+    for (const link of links) {
+      expect(activate(link)).toBe(false);
+      expect(link.hasAttribute('target')).toBe(false);
+    }
+    expect(options.onAssetClick).not.toHaveBeenCalled();
+    expect(options.onTagClick).not.toHaveBeenCalled();
+  });
+
   it('renders feed tags and inline references as focusable links with instance URLs', () => {
     const options = opts();
     const card = mountEntry(options);
