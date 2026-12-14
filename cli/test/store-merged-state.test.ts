@@ -105,8 +105,8 @@ describe('writes with external metadata edits before watcher rebuild', () => {
     expect(store.getEntries().find(entry => entry.meta.created === entryId)).toEqual(persisted);
     expect([...(store.getRelations().projectsByAction.get(actionId) ?? [])]).toEqual([otherProjectId]);
     expect([...(store.getRelations().actionsByProject.get(projectId) ?? [])]).toEqual([]);
-    expect((await read(`{ entry(id: "${entryId}") { content projects { nodes { id } } } }`)).entry)
-      .toEqual({ content: 'Revised entry.', projects: { nodes: [{ id: otherProjectId }] } });
+    expect((await read(`{ entry(id: "${entryId}") { content projects(relationship: TAGGED) { nodes { project { id } } } } }`)).entry)
+      .toEqual({ content: 'Revised entry.', projects: { nodes: [{ project: { id: otherProjectId } }] } });
   });
 
   it('upserts the merged artifact rather than the stale save input', () => {
@@ -122,7 +122,7 @@ describe('writes with external metadata edits before watcher rebuild', () => {
     const linkedId = '2026-10-10-guide';
     const linkedFile = join(dirname(artifactFile), `${linkedId}.md`);
     store.saveArtifact(linkedId, { name: 'Guide', created: '2026-10-10T09:00' }, 'Guide context.', linkedFile);
-    const externalBody = `External material refers to #artifact/${linkedId}.`;
+    const externalBody = `External material refers to aside:/artifact/${linkedId}.`;
     writeFileSync(artifactFile, record('External material').replace('Original body.', externalBody));
     const source = join(dir, 'source.txt');
     writeFileSync(source, 'Imported bytes');
@@ -130,7 +130,7 @@ describe('writes with external metadata edits before watcher rebuild', () => {
     const persisted = parseArtifactFile(readFileSync(artifactFile, 'utf8')).value;
     expect(persisted).toMatchObject({ frontMatter: { name: 'External material', attachments: ['source.txt'] }, body: externalBody });
     expect(store.getArtifact(artifactId)).toEqual(persisted);
-    expect(store.getArtifactBacklinks(linkedId)).toEqual([`#artifact/${artifactId}`]);
+    expect(store.getArtifactBacklinks(linkedId)).toEqual([`aside:/artifact/${artifactId}`]);
     expect(response).toContain('name: External material');
     expect(response).toContain('attachments: [source.txt]');
   });

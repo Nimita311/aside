@@ -45,11 +45,8 @@ export function setupRefCopy(): void {
         tag.replaceWith(date);
         continue;
       }
-      const type = (tag as HTMLElement).dataset.refType;
-      const id = (tag as HTMLElement).dataset.refId;
-      if (type && id) {
-        tag.replaceWith(`#${type}/${id}`);
-      }
+      const url = (tag as HTMLElement).dataset.asideUrl;
+      if (url) tag.replaceWith(url);
     }
 
     const tempDiv = document.createElement('div');

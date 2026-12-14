@@ -35,7 +35,7 @@ export const MOCK_NOW = '2026-10-18T10:00:00-07:00';
 const project = '2026-10-12-aurora';
 const action = '2026-10-12-review';
 const artifact = (name: string, filename?: string) => `/showcase/artifact/2026-10-12-${name}${filename ? `/${filename}` : ''}`;
-const decisionSource = '#artifact/2026-10-12-recent-decisions/decisions.json';
+const decisionSource = 'aside:/artifact/2026-10-12-recent-decisions/decisions.json';
 const sourceQuery = new URLSearchParams({ source: decisionSource }).toString();
 const click = (selector: string): MockAction => ({ kind: 'click', selector });
 const input = (selector: string, value: string): MockAction => ({ kind: 'input', selector, value });
@@ -62,7 +62,7 @@ export const scenarios: Scenario[] = [
   scenario('query-source', 'Recent decisions', 'Pages', 'An explicitly configured timeline attachment renders decisions and reviews in the ordinary entry timeline.', `/showcase/?${sourceQuery}`, ['agent entry source', 'grouped query', 'query pagination', 'source chip']),
   scenario('query-source-scoped', 'Decisions in a project', 'Pages', 'The named query, one project pill, and a literal search remain independent filters.', `/showcase/project/${project}?${sourceQuery}&search=calmer`, ['query intersection', 'project pill', 'literal search', 'independent filters']),
   scenario('query-source-inspection', 'Inspect an entry query', 'Navigation', 'Read the agent-owned query and its current browsing inputs without an editor.', `/showcase/?${sourceQuery}`, ['source inspection', 'read-only GraphQL', 'query settings'], { actions: [click(moreTrigger), click('#btn-inspect-view')], ready: '#workspace-inspection' }),
-  scenario('query-source-unavailable', 'Unavailable entry view', 'States', 'A missing attachment stays an explicit recoverable error rather than broadening to all entries.', `/showcase/?${new URLSearchParams({ source: '#artifact/2026-10-12-unavailable/decisions.json' })}`, ['source unavailable', 'query recovery', 'no automatic broadening'], { ready: '#query-flow-notice' }),
+  scenario('query-source-unavailable', 'Unavailable entry view', 'States', 'A missing attachment stays an explicit recoverable error rather than broadening to all entries.', `/showcase/?${new URLSearchParams({ source: 'aside:/artifact/2026-10-12-unavailable/decisions.json' })}`, ['source unavailable', 'query recovery', 'no automatic broadening'], { ready: '#query-flow-notice' }),
   scenario('elements', 'Elements', 'Elements', 'Icons, status facts, references, controls and notices using the application’s own styles and renderers.', '/__mock/elements/', ['icons', 'pills', 'references', 'buttons', 'form controls', 'notices', 'typography'], { kind: 'elements', ready: '#element-gallery[data-ready]' }),
   scenario('instance-summary', 'Instance summary', 'Pages', 'The instance overview with open projects, action planning and linked content.', '/showcase/', ['instance summary', 'planning', 'related lists'], { ready: '#side-panel-body .instance-summary' }),
   expandedContextScenario('instance-detail', 'Instance detail', 'Pages', 'The complete instance record in the expanded context panel.', '/showcase/detail', ['instance detail', 'metadata', 'reader'], { ready: '#side-panel-body .instance-summary [data-context-detail] .detail-body' }),

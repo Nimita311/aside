@@ -35,7 +35,7 @@ describe('unified saved-record GraphQL search', () => {
     plan = createArtifact(store, { name: 'Plan', description: 'Cobalt launch plan', body: '# Cobalt launch\n\nReview the plan before shipping.' }, new Date(2026, 4, 30, 8)).id;
     unused = createArtifact(store, { name: 'Unused', description: 'Unused notes', body: 'Unrelated material.' }, new Date(2026, 5, 7, 8)).id;
     let captured = handleCapture(store, {
-      content: `Cobalt kickoff #artifact/${plan}`, description: 'Cobalt kickoff',
+      content: `Cobalt kickoff aside:/artifact/${plan}`, description: 'Cobalt kickoff',
       projects: [{ name: 'Open', description: 'Open launch project' }],
       actions: [{ name: 'Review', description: 'Review the launch plan', scheduled: '2026-06-12T10:00', deadline: '2026-06-13' }],
     }, new Date(2026, 5, 1, 10));
@@ -101,6 +101,48 @@ describe('unified saved-record GraphQL search', () => {
     expect(semanticSearch).not.toHaveBeenCalled();
   });
 
+  it('selects the same Markdown and creation fields across all record kinds through search nodes', async () => {
+    const result = data(await query(`{
+      search(rankBy: {semantic: "all records"}) {
+        nodes { record { __typename createdAt created body ... on Entry { content } ... on Project { endedAt ended } } }
+      }
+    }`)).search;
+    expect(semanticSearch).toHaveBeenCalledOnce();
+    const records = result.nodes.map((node: any) => node.record);
+    expect(new Set(records.map((record: any) => record.__typename))).toEqual(new Set(['Entry', 'Action', 'Project', 'Artifact']));
+    for (const record of records) {
+      expect(record.createdAt).toBe(record.created);
+      expect(typeof record.body).toBe('string');
+      if (record.__typename === 'Entry') expect(record.body).toBe(record.content);
+      if (record.__typename === 'Project') expect(record.endedAt).toBe(record.ended);
+    }
+  });
+
+  it('normalizes nested browse and outgoing ID predicates without broadening tag membership', async () => {
+    const result = data(await query(`query($id: ID!, $related: ID!) {
+      search(where: {entries: {and: [{browse: {projectId: $id, contains: "kickoff"}},
+        {projects: {some: {outgoingProjectIds: [$related]}}}]}}) {
+        nodes { id } hits { id }
+      }
+    }`, {id: open, related: quiet})).search;
+    expect(result.nodes).toEqual([{id: kickoff}]);
+    expect(result.nodes).toEqual(result.hits);
+    const conflict = await query('{ entries(where: {or: [{browse: {actionId: null, action: "task"}}]}) { totalCount } }');
+    expect(conflict.errors?.[0]).toMatchObject({message: expect.stringContaining('actionId')});
+  });
+
+  it('scopes nested regex work to the requested project direction before semantic ranking', async () => {
+    handleUpdateProject(store, {id: closed, related_projects: [{project: open, description: 'Incoming'}]});
+    const result = data(await query(`query($source: ID!, $directions: [ProjectRelationDirection!]) {
+      search(where: {projects: {incomingProjectIds: [$source],
+        relatedProjects: {direction: $directions, some: {regex: "Closed"}}}},
+        rankBy: {semantic: "launch"}) { nodes { id } }
+    }`, {source: closed, directions: ['INCOMING']})).search;
+    expect(result.nodes).toEqual([{id: open}]);
+    expect(matcher.match.mock.calls[0][1].map(fields => fields[0])).toEqual(['Closed']);
+    expect(vi.mocked(semanticSearch).mock.calls[0][2]).toMatchObject({allowedHandles: [`aside:/project/${open}`]});
+  });
+
   it('defaults to all saved kinds and creation descending without touching models', async () => {
     const result = data(await query(`{
       omitted: search(limit:100) {totalCount count offset model indexedChunks hits {handle kind score}}
@@ -143,7 +185,7 @@ describe('unified saved-record GraphQL search', () => {
   it('puts non-actions and missing schedules last while ordering a mixed collection', async () => {
     const result = data(await query('{search(rankBy:{order:SCHEDULED_ASC},limit:100){hits{handle record{__typename}}}}')).search;
     expect(result.hits[0].handle).toContain('cancelled-task');
-    expect(result.hits[1].handle).toBe(`#action/${scheduled}`);
+    expect(result.hits[1].handle).toBe(`aside:/action/${scheduled}`);
     expect(new Set(result.hits.slice(2).map((hit: any) => hit.record.__typename))).toEqual(new Set(['Entry', 'Project', 'Action', 'Artifact']));
   });
 
@@ -180,11 +222,22 @@ describe('unified saved-record GraphQL search', () => {
     expect((vi.mocked(semanticSearch).mock.calls[0][2] as any).allowedHandles.slice().sort()).toEqual(handles(result.actual).sort());
   });
 
+  it('excludes tag-only matches before ranking mentions', async () => {
+    const mention = handleCapture(store, {content: `See aside:/project/${open}`, description: 'Reference'},
+      new Date(2026, 5, 7, 10)).entryId;
+    const result = data(await query(`query($id: ID!) {
+      search(where: {entries: {projects: {relationship: MENTIONED, some: {ids: [$id]}}}},
+        rankBy: {semantic: "launch"}) { totalCount nodes { id } }
+    }`, {id: open})).search;
+    expect(result).toEqual({totalCount: 1, nodes: [{id: mention}]});
+    expect(vi.mocked(semanticSearch).mock.calls[0][2]).toMatchObject({allowedHandles: [`aside:/entry/${mention}`]});
+  });
+
   it('passes the eligible union, semantic query, global offset and cancellation signal to retrieval', async () => {
     const controller = new AbortController();
     const result = data(await query(`{search(where:{projects:{status:OPEN},entries:{ids:["${progress}"]}},
       rankBy:{semantic:"What did we decide?"},offset:1,limit:1){totalCount count offset model indexedChunks hits{handle score record{handle}}}}`, undefined, {signal: controller.signal})).search;
-    const allowed = [`#project/${open}`, `#project/${quiet}`, `#entry/${progress}`];
+    const allowed = [`aside:/project/${open}`, `aside:/project/${quiet}`, `aside:/entry/${progress}`];
     expect(result).toMatchObject({totalCount: 3, count: 1, offset: 1, model: 'test-local-model', indexedChunks: savedCount()});
     expect(result.hits).toEqual([{handle: [...allowed].sort((a, b) => b.localeCompare(a))[1], score: 0.75,
       record: {handle: [...allowed].sort((a, b) => b.localeCompare(a))[1]}}]);
@@ -267,7 +320,7 @@ describe('unified saved-record GraphQL search', () => {
     const result = data(await query(`query{search(where:{projects:{status:OPEN}},rankBy:{semantic:"launch priorities"}){totalCount ...Hits}}
       fragment Hits on SearchPage{hits{handle}}`)).search;
     expect(result.totalCount).toBe(2);
-    expect(handles(result).sort()).toEqual([`#project/${open}`, `#project/${quiet}`].sort());
+    expect(handles(result).sort()).toEqual([`aside:/project/${open}`, `aside:/project/${quiet}`].sort());
     expect(semanticSearch).toHaveBeenCalledOnce();
   });
 
@@ -283,12 +336,12 @@ describe('unified saved-record GraphQL search', () => {
         narrow:search(where:{actions:{ids:["${finished}"]}},rankBy:{semantic:"cobalt launch"},limit:1){totalCount hits{handle}}
       }`, undefined, options));
       expect(result.full.totalCount).toBe(3);
-      expect(handles(result.full).sort()).toEqual([`#action/${scheduled}`, `#action/${finished}`, `#entry/${kickoff}`].sort());
+      expect(handles(result.full).sort()).toEqual([`aside:/action/${scheduled}`, `aside:/action/${finished}`, `aside:/entry/${kickoff}`].sort());
       expect(result.page).toMatchObject({totalCount: 3, count: 1, offset: 1});
       expect(result.page.hits).toEqual(result.full.hits.slice(1, 2));
       expect(result.full.hits.every((hit: any) => hit.record.handle === hit.handle && Number.isFinite(hit.score))).toBe(true);
       // The eligible record must survive even when excluded records score higher.
-      expect(result.narrow).toEqual({totalCount: 1, hits: [{handle: `#action/${finished}`}]});
+      expect(result.narrow).toEqual({totalCount: 1, hits: [{handle: `aside:/action/${finished}`}]});
       expect(embed).toHaveBeenCalled();
       expect(semanticSearch).not.toHaveBeenCalled();
     } finally { await service.close(); }
@@ -356,7 +409,7 @@ describe('unified saved-record GraphQL search', () => {
   it('admits bounded webpage search with record data and rejects privileged runtime selections', () => {
     const permitted = prepareWebQuery({query: `query($limit:Int!){search(where:{entries:{regex:"cobalt"},projects:{status:OPEN}},
       rankBy:{semantic:"launch context"},offset:1,limit:$limit){totalCount count offset model indexedChunks hits{kind id handle snippet score
-      record{handle filePath ... on Entry{entryText:content projects{nodes{id name}}} ... on Project{name body} ... on Action{name scheduled} ... on Artifact{name artifactContent:content{... on MarkdownContent{text}}}}}}}`, variables: {limit: 20}});
+      record{handle filePath ... on Entry{entryText:content projects{nodes{project{id name} relationships}}} ... on Project{name body} ... on Action{name scheduled} ... on Artifact{name artifactContent:content{... on MarkdownContent{text}}}}}}}`, variables: {limit: 20}});
     expect(permitted, JSON.stringify(permitted)).toHaveProperty('args');
     for (const limit of [0, 101]) expect(prepareWebQuery({query: `query($limit:Int!){search(limit:$limit){hits{id}}}`, variables: {limit}})).toHaveProperty('result.errors');
     for (const selection of ['... on Project{automations{totalCount}}', '... on Project{automationLog{totalCount}}', '... on Action{delegation{state}}']) {

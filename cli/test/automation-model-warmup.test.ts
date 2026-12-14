@@ -17,8 +17,8 @@ describe('model metadata warmup during automation ingestion', () => {
   it('reports every missing lifecycle context instead of borrowing another job context or reading configuration', () => {
     const lookup = vi.fn(async () => snapshot());
     warmup = new AutomationModelWarmup(() => {}, lookup);
-    const first = source('provided', {model: 'CODEX_TEST', prompt: '#artifact/2026-10-08-instructions'});
-    const missing = source('missing', {model: 'CODEX_TEST', prompt: '#artifact/2026-10-08-instructions'});
+    const first = source('provided', {model: 'CODEX_TEST', prompt: '2026-10-08-instructions'});
+    const missing = source('missing', {model: 'CODEX_TEST', prompt: '2026-10-08-instructions'});
     delete missing.executionContext;
     writeFileSync(join(root, '.aside'), 'execution: [invalid]\n');
     warmup.replace([first, missing]);
@@ -31,10 +31,10 @@ describe('model metadata warmup during automation ingestion', () => {
     const lookup = vi.fn(async () => snapshot());
     warmup = new AutomationModelWarmup(() => {}, lookup);
     warmup.replace([
-      source('script', { script: 'echo' }), source('external', { model: 'external', prompt: '#artifact/2026-10-08-instructions' }),
-      source('disabled', { model: 'CODEX_TEST', prompt: '#artifact/2026-10-08-instructions' }, { enabled: false }),
-      source('invalid', { model: '__reserved', prompt: '#artifact/2026-10-08-instructions' }),
-      { ...source('blocked', { model: 'CODEX_TEST', prompt: '#artifact/2026-10-08-instructions' }), blocked: 'Duplicate identity' },
+      source('script', { script: 'echo' }), source('external', { model: 'external', prompt: '2026-10-08-instructions' }),
+      source('disabled', { model: 'CODEX_TEST', prompt: '2026-10-08-instructions' }, { enabled: false }),
+      source('invalid', { model: '__reserved', prompt: '2026-10-08-instructions' }),
+      { ...source('blocked', { model: 'CODEX_TEST', prompt: '2026-10-08-instructions' }), blocked: 'Duplicate identity' },
     ]);
     expect(lookup).not.toHaveBeenCalled(); expect(warmup.warnings()).toEqual([]);
   });
@@ -42,13 +42,13 @@ describe('model metadata warmup during automation ingestion', () => {
     let resolve!: (value: ModelCatalogSnapshot) => void;
     const lookup = vi.fn(() => new Promise<ModelCatalogSnapshot>(done => { resolve = done; }));
     warmup = new AutomationModelWarmup(() => {}, lookup);
-    warmup.replace([source('model', { model: 'CODEX_TEST', prompt: '#artifact/2026-10-08-instructions' }), source('script', { script: 'echo' })]);
+    warmup.replace([source('model', { model: 'CODEX_TEST', prompt: '2026-10-08-instructions' }), source('script', { script: 'echo' })]);
     expect(lookup).toHaveBeenCalledOnce(); expect(warmup.warnings()).toEqual([]);
     resolve(snapshot([], ['codex: Authentication unavailable']));
     await vi.waitFor(() => expect(warmup.warnings()).toHaveLength(1));
     expect(warmup.warnings()[0]).toMatchObject({ root, key: 'model' });
     expect(warmup.warnings()[0].message).toContain('Authentication unavailable');
-    warmup.replace([source('model', { model: 'CODEX_TEST', prompt: '#artifact/2026-10-08-instructions' })]);
+    warmup.replace([source('model', { model: 'CODEX_TEST', prompt: '2026-10-08-instructions' })]);
     warmup.replace([source('script', { script: 'echo' })]);
     resolve(snapshot([], ['codex: New unavailable message']));
     await Promise.resolve(); await Promise.resolve();
@@ -60,7 +60,7 @@ describe('model metadata warmup during automation ingestion', () => {
     const discover = vi.fn(async () => { throw new Error('Vendor temporarily unavailable'); });
     const catalog = new ModelCatalog({ discover });
     warmup = new AutomationModelWarmup(() => {}, (root, options) => catalog.for(root, options));
-    const sources = [source('model', { model: 'CODEX_TEST', prompt: '#artifact/2026-10-08-instructions' })];
+    const sources = [source('model', { model: 'CODEX_TEST', prompt: '2026-10-08-instructions' })];
     warmup.replace(sources);
     await vi.waitFor(() => expect(warmup.warnings()).toHaveLength(1));
     warmup.replace(sources);
@@ -72,7 +72,7 @@ describe('model metadata warmup during automation ingestion', () => {
       options.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
     }));
     const changed = vi.fn(); warmup = new AutomationModelWarmup(changed, lookup);
-    warmup.replace([source('model', { model: 'CODEX_TEST', prompt: '#artifact/2026-10-08-instructions' })]);
+    warmup.replace([source('model', { model: 'CODEX_TEST', prompt: '2026-10-08-instructions' })]);
     changed.mockClear(); await warmup.close();
     expect(warmup.warnings()).toEqual([]); expect(changed).not.toHaveBeenCalled();
   });

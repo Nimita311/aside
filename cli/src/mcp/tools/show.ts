@@ -8,9 +8,12 @@ import { artifactHandle, assertAttachmentFilename, parseArtifactHandle } from '.
 import { contentAttachmentPath } from '../../core/content-attachment.js';
 import { assertManagedPath, isManagedInstancePath } from '../../core/managed-path.js';
 import { encodeRoutePath, encodeRouteSegment } from '../../core/record-reference.js';
+import { DATE_URL_PREFIX, dateHandle, parseDateHandle } from '../../core/date-reference.js';
+import { formatResourcePath, parseResourceUrl, resourceHash } from '../../core/resource-url.js';
 import type { Store } from '../../source/store.js';
 
 export interface ShowArgs {
+  url?: string;
   source?: string;
   search?: string;
   project?: string;
@@ -40,22 +43,22 @@ export async function finishShow(
 // can't be shown. Empty route = the plain flow.
 export function buildShowRoute(store: Store, args: ShowArgs): string {
   if (args.project && args.action) {
-    throw new Error('Pass project or action, not both — the flow filters to one entity.');
+    throw new Error('Choose a single timeline filter, either a project ID or an action ID.');
   }
   if ([args.entry, args.asset, args.artifact, args.detail].filter(Boolean).length > 1) {
-    throw new Error('entry, asset, artifact, and detail are mutually exclusive — the view shows one of them.');
+    throw new Error('Entry, asset, artifact, and detail views are mutually exclusive.');
   }
   if (args.filename !== undefined && !args.artifact) {
-    throw new Error('filename selects an artifact attachment — pass artifact with it.');
+    throw new Error('An attachment filename requires an artifact ID.');
   }
   if (args.detail && !args.project && !args.action) {
-    throw new Error('detail opens a project or action record — pass project or action with it.');
+    throw new Error('A detail view requires a project ID or an action ID.');
   }
 
   let source: string | undefined;
   if (args.source !== undefined) {
     const target = parseArtifactHandle(args.source);
-    if (!target?.filename) throw new Error('source must name an exact artifact attachment: #artifact/<id>/<filename>.');
+    if (!target?.filename) throw new Error('The timeline source must name an exact artifact attachment such as aside:/artifact/<id>/<filename>.');
     assertArtifactId(target.id); assertAttachmentFilename(target.filename);
     const record = store.getArtifact(target.id);
     if (!record) throw new Error(`source artifact "${target.id}" not found.\nHint: query artifacts to find the correct ID.`);
@@ -118,4 +121,43 @@ export function buildShowRoute(store: Store, args: ShowArgs): string {
   if (source !== undefined) query.set('source', source);
   if (args.search?.trim()) query.set('search', args.search.trim());
   return parts.join('/') + (query.size ? `?${query}` : '');
+}
+
+/** Adapt a resource URL to an HTTP view in the already selected checkout. */
+export function buildResourceShowRoute(store: Store, { url, source, search, ...typed }: ShowArgs): string {
+  if (!url) throw new Error('Pass an Aside URL.');
+  if (Object.values(typed).some(value => value !== undefined)) throw new Error('Pass a URL or typed target fields.');
+  const reference = parseResourceUrl(url);
+  const date = parseDateHandle(url);
+  if ((!reference && !date) || reference?.instance !== undefined) throw new Error('Expected a source-relative Aside URL in the selected instance.');
+  const query = reference?.query ?? new URLSearchParams();
+  const fields = ['view', 'source', 'search', 'range', 'order'];
+  if ([...query.keys()].some(key => !fields.includes(key) || query.getAll(key).length > 1)) {
+    throw new Error('Aside show URLs accept view, source, search, range and order once each.');
+  }
+  if (source !== undefined && query.has('source') || search !== undefined && query.has('search')) {
+    throw new Error('Specify the timeline source and search phrase at most once each.');
+  }
+  const options = { source: source ?? query.get('source') ?? undefined, search: search ?? query.get('search') ?? undefined };
+  const view = reference?.region === undefined ? query.get('view') : 'detail';
+  const target = reference?.target;
+  let route: string;
+  if (date) route = `date/${dateHandle(date).slice(DATE_URL_PREFIX.length)}${buildShowRoute(store, options)}`;
+  else if (target?.kind === 'instance') route = (view === 'detail' ? 'detail' : '') + buildShowRoute(store, options);
+  else if (target?.kind === 'entry') route = (view === 'detail' ? 'entry/' : '') + buildShowRoute(store, { ...options, entry: target.id });
+  else if (target?.kind === 'project' || target?.kind === 'action') {
+    route = buildShowRoute(store, { ...options, [target.kind]: target.id, detail: view !== 'timeline' });
+  } else if (target?.kind === 'artifact') {
+    route = buildShowRoute(store, { ...options, artifact: target.id, filename: target.filename });
+  } else if (target?.kind === 'asset') route = buildShowRoute(store, { ...options, asset: target.path });
+  else if (target) route = formatResourcePath(target).slice(1) + buildShowRoute(store, options);
+  else throw new Error('Unknown Aside resource.');
+
+  for (const key of ['range', 'order']) {
+    const value = query.get(key);
+    if (value === null) continue;
+    if (key === 'range' ? !parseDateHandle(value)?.end : value !== 'CREATED_ASC' && value !== 'CREATED_DESC') throw new Error(`Invalid ${key} in Aside URL.`);
+    route += `${route.includes('?') ? '&' : '?'}${new URLSearchParams([[key, value]])}`;
+  }
+  return reference ? route + resourceHash(reference) : route;
 }

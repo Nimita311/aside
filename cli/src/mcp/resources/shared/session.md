@@ -16,7 +16,7 @@
 | Response field | Meaning |
 | --- | --- |
 | `extensions.diagnostics` | Issues identified by code and scope. |
-| `extensions.complete` | False whenever diagnostics exist, including model warnings. Check before concluding counts or absence. |
+| `extensions.complete` | False for GraphQL errors or diagnostics, including model warnings. A complete response can report a partial save. |
 | `extensions.mutations` | Mutation outcomes and confirmed effects, including writes before a later failure. Inspect even when payload errors are unselected. |
 
 Mutation payloads expose nullable `error`:
@@ -31,8 +31,9 @@ Mutation payloads expose nullable `error`:
   failure with empty `changes`.
 
 Each `extensions.mutations` item has `operation`, `error`, and `changes`.
-`operation` is the GraphQL mutation field name regardless of aliases; editing a
-projection through `updateAction` still reports `updateAction`. `changes` lists
+`operation` is the GraphQL mutation field name. For `finish: updateAction(...)`,
+`operation` is `updateAction` and `responseKey` is `finish`. Without an alias,
+match the receipt to its payload by `operation`. `changes` lists
 confirmed created, updated, or removed records, files, and index entries. These
 facts remain available when payload fields are unselected or readback fails.
 Unavailable entity readbacks are null; they do not hide saved IDs or paths.
@@ -52,7 +53,7 @@ issues appear in mutation errors; normal pending work is not a failure. A saved
 record does not confirm Calendar synchronization.
 
 For partial or uncertain writes, read back affected records using confirmed IDs and paths;
-for occurrences, use `Query.actions(where: {occurrence: {template: ..., original: ...}})`
+for occurrences, use `Query.actions(where: {occurrence: {templateId: ..., original: ...}})`
 with copied occurrence identity. Retry only requested changes that remain unapplied.
 Confirmed partial results help when a response arrives; a completely lost response
 still requires readback. Creates do not have an idempotency key.

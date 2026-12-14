@@ -1,12 +1,11 @@
-import {realpathSync} from 'node:fs';
-import {isAbsolute, posix, relative, resolve, sep} from 'node:path';
-import {artifactAttachmentRelativePath, artifactHandle, parseArtifactHandle} from '../core/artifact-reference.js';
-import {instanceAlias} from '../core/catalogue.js';
-import {extractContentReferences, parseContentHandle, parseFileReference, type ContentReference} from '../core/content-reference.js';
+import {posix, relative, resolve, sep} from 'node:path';
+import {artifactAttachmentRelativePath, artifactHandle} from '../core/artifact-reference.js';
+import {assertArtifactPrompt, assertResultProjects, resultProjectReferences} from '../core/automation.js';
+import {contentReferenceHandle, extractContentReferences, extractSidebarContentReferences, type ContentReference} from '../core/content-reference.js';
 import {isInstanceId} from '../core/identity.js';
 import {MANIFEST_FILE} from '../core/instance.js';
-import {assertManagedPath, isInside} from '../core/managed-path.js';
-import {entityKey, safeDecode} from '../core/record-reference.js';
+import {managedFileAliasResolver} from '../core/managed-file-alias.js';
+import {formatResourceUrl} from '../core/resource-url.js';
 import {projectionId, resolveProjection} from '../core/recurrence.js';
 import type {ParseIssue} from '../core/types.js';
 import type {DeletionCheck} from '../graphql/delete-record.js';
@@ -14,7 +13,6 @@ import type {BacklinkRequestOptions, BacklinkTarget, ManagedBacklink, ManagedBac
 import type {SourceRecordKind} from '../source/source-health.js';
 import type {Store} from '../source/store.js';
 
-const ENTRY_ID = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/;
 
 function recordPath(store: Store, kind: SourceRecordKind, id: string): string | undefined {
   switch (kind) {
@@ -25,45 +23,10 @@ function recordPath(store: Store, kind: SourceRecordKind, id: string): string | 
   }
 }
 
-// Sidebar targets are direct handles or native routes. Only the navigational
-// positions carry references; a literal search or raw label is presentation.
-function sidebarReferences(value: string, addresses: ReadonlySet<string>, resolveFileAlias: (path: string) => string | undefined): ContentReference[] {
-  const direct = parseContentHandle(value);
-  if (direct) return [direct];
-  const native = /^aside:\/\/([^/?#]+)\/([^?#]*)(?:\?([^#]*))?$/.exec(value);
-  if (!native || !addresses.has(native[1])) return [];
-  const route = native[2].split('/');
-  const [head, id] = route;
-  const references: ContentReference[] = [];
-  const focused = id && (head === 'project' || head === 'action' || head === 'entry');
-  const tail = (focused ? route.slice(2) : route).map(safeDecode);
-  const jump = tail.length === 1 && ENTRY_ID.test(tail[0]);
-  const document = tail[0] === 'artifact' && (tail.length === 2 || tail.length === 3)
-    || tail[0] === 'asset' && tail.length > 1;
-  const detail = tail.length === 1 && tail[0] === 'detail';
-  const date = tail[0] === 'date' && (tail.length === 2 || tail.length === 3);
-  const plain = focused ? tail.length === 0 : native[2] === '';
-  if (!(plain || document || ((!focused || head !== 'entry') && (jump || detail || date)))) return [];
-  if (focused) references.push({kind: head, id: safeDecode(id)});
-  if (jump) references.push({kind: 'entry', id: tail[0]});
-  if (tail[0] === 'artifact' && (tail.length === 2 || tail.length === 3)) {
-    references.push({kind: 'artifact', id: tail[1], filename: tail[2]});
-  }
-  if (tail[0] === 'asset' && tail.length > 1) {
-    const path = tail.slice(1).flatMap(segment => segment.split('/')).map(encodeURIComponent).join('/');
-    const asset = parseFileReference(MANIFEST_FILE, `./${path}`, resolveFileAlias);
-    if (asset) references.push(asset);
-  }
-  const source = new URLSearchParams(native[3]).get('source');
-  const attachment = source && parseArtifactHandle(source);
-  if (attachment && attachment.filename !== undefined) references.push({kind: 'artifact', ...attachment});
-  return references;
-}
-
 function promptArtifact(run: unknown): string | undefined {
   if (!run || typeof run !== 'object' || !('prompt' in run) || typeof run.prompt !== 'string') return;
-  const ref = parseArtifactHandle(run.prompt);
-  if (ref?.filename === undefined) return ref?.id;
+  try { assertArtifactPrompt(run.prompt); return run.prompt; }
+  catch { return; }
 }
 
 function hiddenReference(issue: ParseIssue, kind: SourceRecordKind): boolean {
@@ -71,6 +34,9 @@ function hiddenReference(issue: ParseIssue, kind: SourceRecordKind): boolean {
   if (issue.code === 'invalid_webapp_config' || issue.code === 'invalid_webapp_sidebar') return true;
   if (issue.code === 'not_a_mapping' && issue.file?.endsWith('.md')) return true;
   if (kind === 'artifact' && (issue.code === 'invalid_automation' || issue.code === 'invalid_delegation')) return true;
+  // A malformed map is discarded. Individual invalid jobs are retained raw,
+  // so their destinations can still be checked independently of run/schedule.
+  if (kind === 'project' && issue.code === 'invalid_automation') return issue.field === 'automations';
   if (kind === 'action' && issue.code === 'invalid_occurrence') return true;
   if (issue.code !== 'wrong_type' && issue.code !== 'dropped_item') return false;
   const field = issue.field;
@@ -81,45 +47,7 @@ function hiddenReference(issue: ParseIssue, kind: SourceRecordKind): boolean {
 export function collectDeletionBacklinks(store: Store, kind: SourceRecordKind, id: string, options: BacklinkRequestOptions): DeletionCheck {
   const {handle, found, backlinks, issue} = collectManagedBacklinks(store, {kind, id}, {...options, deletingRecord: true});
   const blocker = issue ?? (found ? undefined : `Saved record ${handle} was not found.`);
-  return {id, handle, backlinks, ...(blocker ? {blocker} : {})};
-}
-
-// Look up alternate file spellings only where they could refer to this target.
-// Native realpath preserves distinct names on case-sensitive volumes and
-// discovers the actual directory-entry spelling on case-insensitive volumes.
-function fileAliasResolver(root: string, roots: readonly string[], targetPath: string | undefined, attachmentDirectory: string | undefined,
-  report: (message: string) => void): (path: string) => string | undefined {
-  const key = (path: string) => path.normalize('NFC').toLowerCase();
-  const targetKey = targetPath && key(targetPath);
-  const attachmentKey = attachmentDirectory && key(attachmentDirectory);
-  const rootParts = roots.map(path => path.split(sep));
-  const cache = new Map<string, string | undefined>();
-  let physicalRoot: string | undefined;
-  return path => {
-    const absolute = isAbsolute(path);
-    const parts = path.split(absolute ? sep : '/');
-    const prefix = absolute ? rootParts.find(root => parts.length > root.length
-      && root.every((part, index) => key(part) === key(parts[index]))) : [];
-    if (prefix === undefined) return;
-    const candidate = parts.slice(prefix.length).join('/');
-    if (!absolute && candidate === targetPath) return;
-    if (key(candidate) !== targetKey && key(posix.dirname(candidate)) !== attachmentKey) return;
-    if (cache.has(path)) return cache.get(path);
-    try {
-      physicalRoot ??= realpathSync.native(root);
-      if (absolute && realpathSync.native(parts.slice(0, prefix.length).join(sep)) !== physicalRoot) return;
-      const managed = assertManagedPath(root, resolve(root, candidate), 'file');
-      const physical = realpathSync.native(managed);
-      if (isInside(physicalRoot, physical)) cache.set(path, relative(physicalRoot, physical).split(sep).join('/'));
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (!['ENOENT', 'ENOTDIR', 'EISDIR', 'ELOOP', 'EINVAL'].includes(code ?? '')) {
-        report(`Incoming references could not be fully checked for file path ${path}.`);
-      }
-    }
-    if (!cache.has(path)) cache.set(path, undefined);
-    return cache.get(path);
-  };
+  return {id, handle, backlinks, ...(issue ? {issue} : {}), ...(blocker ? {blocker} : {})};
 }
 
 export function collectManagedBacklinks(store: Store, {kind, id, filename}: BacklinkTarget,
@@ -127,7 +55,7 @@ export function collectManagedBacklinks(store: Store, {kind, id, filename}: Back
 ): ManagedBacklinkObservation {
   options.check();
   const root = store.getDataDir();
-  const ownerHandle = entityKey(kind, id);
+  const ownerHandle = formatResourceUrl({target: {kind, id}});
   const handle = filename === undefined ? ownerHandle : artifactHandle(id, filename);
   const target = recordPath(store, kind, id);
   const attachment = filename === undefined || !target ? undefined : store.getAttachmentFiles(id).find(file => file.filename === filename);
@@ -137,6 +65,7 @@ export function collectManagedBacklinks(store: Store, {kind, id, filename}: Back
   const referenceRoots = store.getReferenceRoots();
   const instance = store.getInstance();
   const instanceId = instance?.manifest.id ?? '';
+  const localAuthority = options.localAuthority === undefined ? store.getLocalResourceAuthority() : options.localAuthority ?? undefined;
   const health = store.getSourceHealth();
   const uncertain = health.issue ?? health.issues.find(issue => hiddenReference(issue, kind));
   let issue = uncertain
@@ -158,7 +87,7 @@ export function collectManagedBacklinks(store: Store, {kind, id, filename}: Back
       catch { /* An invalid ID has no managed attachments. */ }
     }
   }
-  const resolveFileAlias = fileAliasResolver(root, referenceRoots, filename === undefined ? targetPath : attachmentPath, attachmentDirectory, report);
+  const resolveFileAlias = managedFileAliasResolver(root, referenceRoots, filename === undefined ? targetPath : attachmentPath, attachmentDirectory, report);
 
   type Source = Pick<ManagedBacklink, 'sourceKind' | 'handle' | 'filePath'>;
   const backlinks = new Map<string, ManagedBacklink>();
@@ -173,7 +102,7 @@ export function collectManagedBacklinks(store: Store, {kind, id, filename}: Back
   };
   const sources = (sourceKind: SourceRecordKind, sourceId: string): Source | undefined => {
     check();
-    const sourceHandle = entityKey(sourceKind, sourceId);
+    const sourceHandle = formatResourceUrl({target: {kind: sourceKind, id: sourceId}});
     if (options.deletingRecord && sourceHandle === ownerHandle) return;
     const file = recordPath(store, sourceKind, sourceId);
     if (!file) {
@@ -197,7 +126,7 @@ export function collectManagedBacklinks(store: Store, {kind, id, filename}: Back
       if (ref.id === actionAlias && source.handle === ownerHandle) return;
       if (ref.filePath === undefined && (ref.id === actionAlias || projectionPrefix && ref.id.startsWith(projectionPrefix)
         && resolveProjection(store.getActions(), ref.id)?.frontMatter.occurrence?.template === id)) {
-        add(source, field, entityKey(kind, ref.id));
+        add(source, field, contentReferenceHandle(ref));
       }
       return;
     }
@@ -210,16 +139,29 @@ export function collectManagedBacklinks(store: Store, {kind, id, filename}: Back
         if (ref.filePath === undefined || expected === ref.filePath) add(source, field, artifactHandle(id, ref.filename));
       } catch { /* An invalid name has no managed destination. */ }
     } else if (filename === undefined && (ref.filePath === undefined || ref.filePath === targetPath)) {
-      add(source, field);
+      add(source, field, ref.authoredTarget ? contentReferenceHandle(ref) : handle);
     }
   };
   const markdown = (source: Source, body: string) => {
-    for (const ref of extractContentReferences(body, base(source.filePath), referenceRoots, resolveFileAlias)) {
+    for (const ref of extractContentReferences(body, base(source.filePath), referenceRoots, resolveFileAlias,
+      {localAuthority, includeOwners: options.deletingRecord, includeViewDependencies: true})) {
       check();
       match(source, source.sourceKind === 'entry' ? 'content' : 'body', ref);
     }
   };
   const automations = (source: Source, declarations: Record<string, unknown> | undefined) => {
+    if (kind === 'project') {
+      for (const [name, job] of Object.entries(declarations ?? {})) {
+        check();
+        if (!job || typeof job !== 'object' || !('resultProjects' in job)) continue;
+        try {assertResultProjects(job.resultProjects);}
+        catch {report(`Incoming references could not be fully checked in ${source.filePath}. Invalid automations.${name}.resultProjects.`);}
+      }
+      for (const ref of resultProjectReferences(declarations)) {
+        check();
+        if (ref.id === id) add(source, ref.field);
+      }
+    }
     if (kind !== 'artifact' || filename !== undefined) return;
     for (const [name, declaration] of Object.entries(declarations ?? {})) {
       check();
@@ -256,23 +198,23 @@ export function collectManagedBacklinks(store: Store, {kind, id, filename}: Back
   }
   if (instance) {
     const source: Source = {
-      sourceKind: 'instance', handle: instanceId ? `aside://${instanceId}/detail` : MANIFEST_FILE, filePath: resolve(root, MANIFEST_FILE),
+      sourceKind: 'instance', handle: formatResourceUrl({target: {kind: 'instance'}}), filePath: resolve(root, MANIFEST_FILE),
     };
     markdown(source, instance.body);
     automations(source, instance.manifest.automations);
-    const addresses = new Set([instanceId, instanceAlias(instanceId, root)]);
     for (const [sectionIndex, section] of (instance.manifest.config?.webapp?.sidebar ?? []).entries()) {
       for (const [itemIndex, item] of section.items.entries()) {
         check();
         const field = item.timeline === undefined ? 'entity' : 'timeline';
         const value = item.timeline ?? item.entity;
-        if (value !== undefined) for (const ref of sidebarReferences(value, addresses, resolveFileAlias)) {
+        if (value !== undefined) for (const ref of extractSidebarContentReferences(value, localAuthority, resolveFileAlias, options.deletingRecord === true)) {
           match(source, `config.webapp.sidebar[${sectionIndex}].items[${itemIndex}].${field}`, ref);
         }
       }
     }
   }
   return {handle, found, backlinks: [...backlinks.values()].sort((a, b) =>
-    a.handle.localeCompare(b.handle) || a.field.localeCompare(b.field) || a.targetHandle.localeCompare(b.targetHandle)),
+    Number(a.sourceKind === 'instance') - Number(b.sourceKind === 'instance')
+      || a.handle.localeCompare(b.handle) || a.field.localeCompare(b.field) || a.targetHandle.localeCompare(b.targetHandle)),
   ...(issue ? {issue} : {})};
 }

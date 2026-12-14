@@ -39,7 +39,7 @@ Source: [command tree and help definitions](../cli/src/commands/options.ts).
 | `daemon install` | None | Install/load the macOS login job and restart under it |
 | `daemon uninstall` | None | Remove saved job; leave the running daemon and loaded supervision |
 | `daemon status` | None | Inspect daemon, saved job, and known instances; no startup |
-| `daemon automations` | None | Inspect deadlines and retained runs; no startup or manual execution |
+| `daemon automations` | None | Inspect deadlines and retained runs without starting jobs. Oversized JSON listings omit prompt snapshots with a warning. |
 | `daemon stop` | `-f`, `--force` | Stop when idle; force bypasses busy refusal and shuts down gracefully |
 | `diagnostics purge` | Exactly one of `--dir` or `--all` | Remove completed diagnostic history; preserve active work and records |
 | `usage summary` | `--dir`, `--since` | Summarize local GraphQL usage offline |
@@ -58,11 +58,11 @@ Source: [command tree and help definitions](../cli/src/commands/options.ts).
 
 | Item | Behavior |
 | --- | --- |
-| Target | Quoted record handle or Aside URL; see [URL shapes](urls.md). |
+| Target | Quoted Aside URL; see [URL shapes](urls.md). |
 | No target/source | Open the chooser. |
-| Handle/source selection | `--dir`, normal workspace selection, or a sole known instance. |
-| Aside URL selection | Its registered instance; explicit `--dir` must agree. |
-| `--source` | Exact indexed artifact attachment handle. |
+| Relative URL or source | `--dir`, normal workspace selection, or a sole known instance. |
+| Qualified URL | Names a registered instance. Explicit `--dir` must agree. |
+| `--source` | Exact indexed artifact attachment URL. |
 | Ordinary `show` | Open the local HTTP URL in the default browser. |
 | `--url` | Print HTTP URL without opening a browser. |
 | `--url --dir <path>` | Print that instance timeline URL. |
@@ -73,8 +73,8 @@ Source: [command tree and help definitions](../cli/src/commands/options.ts).
 ```sh
 aside show
 aside show --url --dir ~/aside/work
-aside show '#project/2026-10-05-launch' --dir ~/aside/work
-aside show --source '#artifact/2026-10-05-review/decisions.json' --dir ~/aside/work
+aside show 'aside:/project/2026-10-05-launch' --dir ~/aside/work
+aside show --source 'aside:/artifact/2026-10-05-review/decisions.json' --dir ~/aside/work
 ```
 
 ## GraphQL and MCP

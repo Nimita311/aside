@@ -57,8 +57,8 @@ describe('Mermaid Markdown diagrams', () => {
   });
 
   it.each([false, true])('preserves exact code source through Markdown references (asset: %s)', async asset => {
-    const original = 'flowchart LR\n  A["#project/2026-10-04-work &amp; &#35; \\#literal"]\n'
-      + '  B["<b>#artifact/2026-10-04-document</b> #entry/2026-10-04T09:00"]\n';
+    const original = 'flowchart LR\n  A["aside:/project/2026-10-04-work &amp; &#35; \\#literal"]\n'
+      + '  B["<b>aside:/artifact/2026-10-04-document</b> aside:/entry/2026-10-04T09:00"]\n';
     const root = mount(fence(original), asset);
     const disclosure = root.querySelector('details')!;
     expect(disclosure.open).toBe(true);

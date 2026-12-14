@@ -162,7 +162,8 @@ function updateProject(store: Store, args: UpdateProjectArgs): string | undefine
   if (args.related_projects !== undefined && args.relatedProjectEdits != null) throw new Error('Provide either related_projects or relatedProjectEdits, not both.');
   if (args.relatedProjectEdits) assertRelatedProjectEdits(args.relatedProjectEdits);
   if (args.automations !== undefined && args.automationEdits != null) throw new Error('Provide either automations or automationEdits, not both.');
-  const automationEdits = args.automationEdits == null ? undefined : assertAutomationEdits(args.automationEdits);
+  const projectExists = (id: string) => !!store.getProject(id);
+  const automationEdits = args.automationEdits == null ? undefined : assertAutomationEdits(args.automationEdits, projectExists);
   if (args.ended != null && !isWallMinute(args.ended)) {
     throw new Error('ended must be a real floating time YYYY-MM-DDTHH:mm (00:00–23:59); use null to reopen the project. No records were changed.');
   }
@@ -171,7 +172,7 @@ function updateProject(store: Store, args: UpdateProjectArgs): string | undefine
     throw new Error(`Cannot update project "${args.id}" — not found.\nHint: query projects to verify the ID; create new projects with capture or updateEntry through mutate.`);
   }
 
-  const automations = args.automations == null ? args.automations : assertAutomationDeclarations(args.automations);
+  const automations = args.automations == null ? args.automations : assertAutomationDeclarations(args.automations, projectExists);
   const fm: ProjectFrontMatter = { ...project.frontMatter };
   if (automations !== undefined) {
     if (automations === null || !Object.keys(automations).length) delete fm.automations;

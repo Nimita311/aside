@@ -2,7 +2,7 @@
 
 An artifact holds durable content meant to be maintained and updated, such as a plan or guide. An entry records an event and its context: what happened or was decided at a particular time. For example, an entry records a plan review and links to the artifact containing the plan.
 
-Artifacts are edited in place; their stable handles open the latest content. Git provides committed history.
+Artifacts are edited in place. Their stable URLs open the latest content. Git provides committed history.
 
 ## Identity and storage
 
@@ -41,28 +41,15 @@ attachments:
   - mobile.png
 ---
 
-![Desktop](#artifact/2026-10-02-design-review/desktop.png)
-![Mobile](#artifact/2026-10-02-design-review/mobile.png)
+![Desktop](aside:/artifact/2026-10-02-design-review/desktop.png)
+![Mobile](aside:/artifact/2026-10-02-design-review/mobile.png)
 ```
 
 Attachments are ordinary files, with no separate records. The `attachments` field indexes their exact filenames for software and browsing; MCP maintains it from the files, rather than accepting it as an authored field.
 
 ## References and rendering
 
-The authored Markdown content of any record can link to artifacts and their attachments through handles. These inline references are authoritative and appear only in content, never in metadata. Handles are preferred to raw file links; raw links remain supported.
-
-| Form | Rendering |
-|---|---|
-| `#artifact/<id>` | Link labeled with the artifact's display name |
-| `#artifact/<id>/<filename>` | Link labeled with the exact filename |
-| `[Label](#artifact/<id>/<filename>)` | Link with the supplied label |
-| `![Alt text](#artifact/<id>/<filename>)` | Embedded image with the supplied alt text |
-
-A Markdown link can also target the artifact itself. Handles in inline code or code blocks are displayed as text and create no links, backlinks, or associations.
-
-Attachment handles use exact filenames, including any extension, directly inside the same-ID directory: `artifacts/<year>/<id>/<filename>`. Renaming a file changes its attachment handle and requires updating references.
-
-Reserved characters are URI-escaped in attachment handles; resolution recovers the exact filename.
+Use [Aside URLs](interfaces.md#resource-references) for artifact references in Markdown. Raw file links are also supported. Bare attachment URLs display the filename. The attachment URL uses one percent-encoded segment for the exact filename, including its extension. Renaming the file changes its URL and requires updating references.
 
 Backlinks derive from inline references, counting each saved record source once. Artifact backlinks target the artifact itself; attachment backlinks target the exact attachment. Attachments never originate links and their contents are not scanned for references, including when a file is the artifact's primary content. Record self-references are excluded; a record can reference its own attachments. Referencing an attachment associates its parent artifact with the source's context. Project/action associations come from the referencing entry's tags or a direct reference in a project/action body.
 
@@ -81,13 +68,13 @@ attachments:
 ---
 ```
 
-The rule is evaluated from the current body and attachment index. Adding a second attachment makes the artifact a collection; adding a body makes it a Markdown document. Updating a file in place or replacing it with a new filename preserves the artifact ID and handle. Direct attachment handles remain tied to their filenames.
+The rule is evaluated from the current body and attachment index. Adding a second attachment makes the artifact a collection. Adding a body makes it a Markdown document. Updating a file in place or replacing it with a new filename preserves the artifact ID and URL.
 
 ## System integration
 
-MCP creates, queries, updates, and shows artifacts, maintains indexes, and imports or removes attachments. It reconciles the attachment index when loading an instance, after file writes, and when external file changes are observed. Only immediate regular files belong to the index; subdirectories, symlinks, and temporary import files are excluded. Index reconciliation preserves authored content and custom front matter. Source paths are temporary import inputs. Metadata/full queries and create/update receipts expose each indexed attachment’s exact filename, canonical handle, and validated absolute path to its saved copy. Only existing ordinary regular files contained in the managed artifact directory and instance receive paths; missing or invalid files receive diagnostics. Agents may read those paths with existing file or format-specific tools, without bypassing MCP for record operations or attachment changes. Paths are current retrieval metadata, never persisted references or a promise of immutable content or continued existence. Validation checks record identity, attachment index consistency, references, and referenced files.
+MCP creates, queries, updates, and shows artifacts, maintains indexes, and imports or removes attachments. It reconciles the attachment index when loading an instance, after file writes, and when external file changes are observed. Only immediate regular files belong to the index; subdirectories, symlinks, and temporary import files are excluded. Index reconciliation preserves authored content and custom front matter. Source paths are temporary import inputs. Metadata/full queries and create/update receipts expose each indexed attachment’s exact filename, Aside URL, and validated absolute path to its saved copy. Only existing ordinary regular files contained in the managed artifact directory and instance receive paths; missing or invalid files receive diagnostics. Agents may read those paths with existing file or format-specific tools, without bypassing MCP for record operations or attachment changes. Paths are current retrieval metadata, never persisted references or a promise of immutable content or continued existence. Validation checks record identity, attachment index consistency, references, and referenced files.
 
-The webapp includes artifacts in search and previews attachments in the reader. Markdown iframe embeds can target attachment handles or external pages. HTML authoring and SDK behavior follow the [interface design](interfaces.md#artifact-sdk).
+The webapp includes artifacts in search and previews attachments in the reader. Markdown iframe embeds can target attachment URLs or external pages. HTML authoring and SDK behavior follow the [interface design](interfaces.md#artifact-sdk).
 
 Deleting an artifact also removes its managed attachments. Incoming references to the artifact or its attachments block the operation under the [record deletion rules](runtime.md#bulk-edits).
 

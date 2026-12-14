@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="262" viewBox="0 0 660 262" role="img" aria-labelledby="title desc">
+  <title id="title">Local and remote HTTP MCP connections</title>
+  <desc id="desc">A remote MCP client uses HTTPS through a reverse proxy on the Aside host. The proxy handles TLS and authentication. Both the proxy and a local client use the daemon’s loopback HTTP endpoint at /mcp.</desc>
+  <rect width="660" height="262" rx="14" fill="#f5f6fb"/>
+  <rect x="222" y="13" width="425" height="236" rx="13" fill="#e5ebf6" stroke="#bac8de" stroke-dasharray="5 4" stroke-width="1.5"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" fill="#1d2841">
+    <g font-size="13" font-weight="700" letter-spacing="1.4" fill="#52617e">
+      <text x="21" y="43">REMOTE DEVICE</text>
+      <text x="243" y="43">ASIDE HOST</text>
+    </g>
+    <g stroke="#627191" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M141 178h102m-7-6 7 6-7 6"/>
+      <path d="M407 178h64m-7-6 7 6-7 6"/>
+      <path d="M549 79v51m-6-7 6 7 6-7"/>
+    </g>
+    <g fill="#344563" font-family="ui-monospace, 'SF Mono', Consolas, monospace" font-size="15" text-anchor="middle">
+      <text x="190" y="166">HTTPS</text>
+      <text x="190" y="201">/mcp</text>
+      <text x="439" y="166">HTTP</text>
+      <text x="439" y="201">/mcp</text>
+      <text x="490" y="110">HTTP /mcp</text>
+    </g>
+    <g fill="#fff" stroke="#c5cee1" stroke-width="1.5">
+      <rect x="16" y="130" width="125" height="96" rx="10"/>
+      <rect x="244" y="130" width="163" height="96" rx="10"/>
+      <rect x="412" y="31" width="216" height="48" rx="10"/>
+    </g>
+    <rect x="472" y="131" width="156" height="95" rx="10" fill="#203352"/>
+    <g stroke-linecap="round" stroke-linejoin="round" stroke-width="2" fill="none">
+      <g stroke="#5248b5">
+        <rect x="66" y="149" width="25" height="17" rx="2"/>
+        <path d="M62 171h33m-22-18 4 4-4 4m8 0h4"/>
+        <rect x="429" y="46" width="24" height="17" rx="2"/>
+        <path d="m435 51 3 3-3 3m7 0h5"/>
+      </g>
+      <g stroke="#116c5c">
+        <path d="m325 142 11 4v6q0 9-11 14-11-5-11-14v-6z"/>
+        <path d="m320 153 3 3 6-7"/>
+      </g>
+      <g stroke="#b1d6ff">
+        <rect x="537" y="144" width="26" height="9" rx="2"/>
+        <rect x="537" y="157" width="26" height="9" rx="2"/>
+        <path d="M542 148.5h2m-2 13h2"/>
+      </g>
+    </g>
+    <g text-anchor="middle" font-size="18" font-weight="650">
+      <text x="78" y="202">MCP client</text>
+      <text x="541" y="61">Local MCP client</text>
+      <text x="325" y="189">Reverse proxy</text>
+      <text x="325" y="211" font-size="15" font-weight="500" fill="#116c5c">TLS + authentication</text>
+      <text x="550" y="189" fill="#fff">Aside daemon</text>
+      <text x="550" y="211" fill="#c5dafa" font-size="15" font-family="ui-monospace, 'SF Mono', Consolas, monospace" font-weight="500">127.0.0.1</text>
+    </g>
+  </g>
+</svg>

@@ -7,6 +7,7 @@ import { InstanceRegistry } from '../mcp/instance-registry.js';
 import type { InstanceSessionState } from '../mcp/instance-session.js';
 import { validateToolArgs } from '../mcp/schemas.js';
 import { prepareGraphQL, type GraphQLArgs, type GraphQLResult } from '../graphql/schema.js';
+import { failedGraphQLResult } from '../graphql/results.js';
 import { DaemonClient } from '../daemon/client.js';
 
 export type GraphQLExecutor = (
@@ -44,7 +45,7 @@ export async function runGraphQL(
     ...(options.has('--operation-name') ? { operationName: options.get('--operation-name') } : {}),
   }) as GraphQLArgs;
   const prepared = prepareGraphQL(mode, args);
-  if (!prepared.document) return { errors: prepared.errors };
+  if (!prepared.document) return failedGraphQLResult(prepared.errors ?? []);
   const { dataDir, candidates, configIssues, invalidDir, discovery } = resolveDataDir(cwd, options);
   if (invalidDir) throw new InstancePathError(`Not an aside directory (no aside.md manifest): ${invalidDir}`);
   const registry = new InstanceRegistry(candidates);

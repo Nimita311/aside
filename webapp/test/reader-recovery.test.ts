@@ -274,7 +274,7 @@ describe('document failure recovery in the context panel', () => {
     const source = new MediaSource();
     const page = `artifacts/2026/${artifact}/index.html`, css = `artifacts/2026/${artifact}/styles.css`;
     source.files[`artifacts/2026/${artifact}.md`] = '---\nname: Dashboard\ncreated: 2026-10-04T09:00\nattachments: [index.html, styles.css]\n---\n'
-      + `Dashboard.\n\n<iframe src="#artifact/${artifact}/index.html" title="Dashboard"></iframe>`;
+      + `Dashboard.\n\n<iframe src="aside:/artifact/${artifact}/index.html" title="Dashboard"></iframe>`;
     source.files['assets/embed.md'] = `Page.\n\n<iframe src="../${page}" title="Dashboard"></iframe>`;
     source.metadata.set(page, 'etag:html'); source.metadata.set(css, 'etag:css-1');
     const { api, store, body, control } = await setup(source);

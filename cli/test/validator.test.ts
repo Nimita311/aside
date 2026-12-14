@@ -516,6 +516,19 @@ Date code says 05-05 but created says 05-01.
     expect(check?.passed).toBe(false);
   });
 
+  it('checks region declarations and local region references independently of heading slugs', () => {
+    writeValidDataset(tmpDir);
+    const project = join(tmpDir, 'projects', '2026', '2026-05-05-test-project.md');
+    const entry = join(tmpDir, 'notes', '2026', '2026-05-04.md');
+    const handle = 'aside:/project/2026-05-05-test-project/region/';
+    writeFileSync(project, readFileSync(project, 'utf8') + '\n\n## Other\n\n<div data-region="ready">Done</div>');
+    writeFileSync(entry, readFileSync(entry, 'utf8') + `\n\n![Ready](${handle}ready)\n\n${handle}other\n\naside://elsewhere/project/foreign/region/test`);
+    const details = () => validate(tmpDir).checks.find(c => c.name === 'Inline mentions reference existing entities')!.details;
+    expect(details()).toEqual([expect.stringContaining(`missing region ${handle}other`)]);
+    writeFileSync(project, readFileSync(project, 'utf8') + '\n\n<h2 data-region="ready">Status</h2>');
+    expect(details()).toEqual(expect.arrayContaining([expect.stringContaining('Duplicate region ID'), expect.stringContaining(`missing region ${handle}ready`)]));
+  });
+
   it('detects inline mentions referencing non-existent entities', () => {
     writeValidDataset(tmpDir);
     writeFileSync(
@@ -533,14 +546,14 @@ projects: [2026-05-05-test-project]
 actions: [2026-05-05-test-action]
 \`\`\`
 
-Check out #project/2026-01-01-ghost and #action/2026-01-01-phantom for details.
+Check out aside:/project/2026-01-01-ghost and aside:/action/2026-01-01-phantom for details.
 `,
     );
     const result = validate(tmpDir);
     const check = result.checks.find((c) => c.name === 'Inline mentions reference existing entities');
     expect(check?.passed).toBe(false);
-    expect(check?.details?.some((d) => d.includes('#project/2026-01-01-ghost'))).toBe(true);
-    expect(check?.details?.some((d) => d.includes('#action/2026-01-01-phantom'))).toBe(true);
+    expect(check?.details?.some((d) => d.includes('aside:/project/2026-01-01-ghost'))).toBe(true);
+    expect(check?.details?.some((d) => d.includes('aside:/action/2026-01-01-phantom'))).toBe(true);
   });
 
   it('matches inline mentions of Unicode slugs whole (no truncation)', () => {
@@ -580,7 +593,7 @@ projects: [2026-05-05-test-project]
 actions: [2026-05-05-test-action]
 \`\`\`
 
-See #project/2026-05-05-café-plan for details.
+See aside:/project/2026-05-05-café-plan for details.
 `,
     );
     const result = validate(tmpDir);
@@ -625,7 +638,7 @@ projects: [2026-05-05-test-project]
 actions: [2026-05-05-test-action]
 \`\`\`
 
-See #project/2026-05-05-foo_bar for details.
+See aside:/project/2026-05-05-foo_bar for details.
 `,
     );
     const result = validate(tmpDir);
@@ -673,6 +686,22 @@ End of example.
       console.log('Unexpected failures:', failures.map((f) => `${f.name}: ${f.details?.join(', ')}`));
     }
     expect(result.passed).toBe(true);
+  });
+
+  it('reports missing result projects for instance and project automations', () => {
+    writeValidDataset(tmpDir);
+    for (const path of ['aside.md', 'projects/2026/2026-05-05-test-project.md']) {
+      const file = join(tmpDir, path);
+      const job = 'automations:\n  daily:\n    schedule: {cron: "0 9 * * *"}\n    run: {script: echo}\n' +
+        '    resultProjects: [2026-05-05-test-project, 2026-05-05-missing]\n';
+      writeFileSync(file, readFileSync(file, 'utf8').replace(/^---\n/, '---\n' + job));
+    }
+    expect(validate(tmpDir).checks.filter(check => !check.passed)).toEqual([{
+      name: 'Automation result projects exist', passed: false, details: [
+        'aside.md: automations.daily.resultProjects references missing project 2026-05-05-missing',
+        'projects/2026/2026-05-05-test-project.md: automations.daily.resultProjects references missing project 2026-05-05-missing',
+      ],
+    }]);
   });
 
   it('detects related projects referencing non-existent projects', () => {

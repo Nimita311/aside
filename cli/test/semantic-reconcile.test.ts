@@ -127,7 +127,7 @@ describe('semantic index reconciliation independent of ranking', () => {
     await service.reconcile(f.store);
     expect((await service.search(f.store, {query: 'no results'}, {allowedHandles: []})).hits).toEqual([]);
     expect(f.embed).not.toHaveBeenCalled();
-    expect((await f.rows())[0].rows.map(row => row.handle)).toEqual(['#project/alpha']);
+    expect((await f.rows())[0].rows.map(row => row.handle)).toEqual(['aside:/project/alpha']);
   });
 
   it('reopens a table created by another service after an interrupted initial build', async () => {
@@ -258,7 +258,7 @@ describe('registered semantic cache storage maintenance', () => {
     const connection = await connect(f.location());
     try {
       const table = await connection.openTable('chunks');
-      try {await table.delete(`handle = '#project/alpha'`);}
+      try {await table.delete(`handle = 'aside:/project/alpha'`);}
       finally {table.close();}
     } finally {connection.close();}
     f.embed.mockClear();
@@ -326,7 +326,7 @@ describe('registered semantic cache storage maintenance', () => {
     try {
       const table = await connection.openTable('chunks');
       try {
-        await table.delete(`handle = '#project/beta'`);
+        await table.delete(`handle = 'aside:/project/beta'`);
         const latest = (await table.listVersions()).at(-1)!;
         await table.optimize({cleanupOlderThan: new Date(latest.timestamp.getTime() + 1), deleteUnverified: true});
         expect(await table.listVersions()).toHaveLength(1);
@@ -364,7 +364,7 @@ describe('registered semantic cache storage maintenance', () => {
     expect((await service.reconcile(f.store)).indexedChunks).toBe(1);
     expect(optimize).toHaveBeenCalledTimes(2);
     expect(await f.versions()).toHaveLength(1);
-    expect((await f.rows())[0].rows.map(row => row.handle)).toEqual(['#project/alpha']);
+    expect((await f.rows())[0].rows.map(row => row.handle)).toEqual(['aside:/project/alpha']);
   });
 
   it('recovers orphan files from a failed native write even when its committed version did not change', async () => {

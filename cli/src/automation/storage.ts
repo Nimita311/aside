@@ -8,6 +8,8 @@ import type { ResolvedModel, AutomationDefinition } from '../core/automation.js'
 
 export interface RunRecord {
   actionId?: string; templateId?: string; original?: string; completionError?: string;
+  resultEntryId?: string; resultError?: string;
+  truncated?: Array<'stdout' | 'stderr' | 'answer'>;
   id: string; key: string; root: string; definedIn: string; occurrence: string; started: string; finished?: string;
   status: 'running' | 'succeeded' | 'failed' | 'timed_out' | 'cancelled' | 'unobserved'; session: string;
   definition: AutomationDefinition; latenessMs: number; cwd?: string; prompt?: string; model?: ResolvedModel & { name: string };
@@ -45,8 +47,8 @@ export class RunStorage {
   save(run: RunRecord): void {
     writeFileCrashSafe(join(this.runPath(run), 'run.json'), JSON.stringify(run, null, 2) + '\n');
   }
-  // Delegation completion can still save its result after the subprocess has
-  // finished. Keep that record until its final host callback has settled.
+  // Delegation and timeline writes can outlive the subprocess. Keep its
+  // record and output until the final host callback has settled.
   protect(run: RunRecord): () => void {
     const path = this.runPath(run);
     this.protected.add(path);
@@ -99,7 +101,7 @@ export class RunStorage {
         if (cutoff !== undefined && index < AUTOMATION_HISTORY_LIMIT && Date.parse(run.finished ?? run.started) > cutoff) continue;
         // Only delete known regular files. Unknown contents and symlinks are
         // retained, and no recursive operation can reach outside this layout.
-        for (const name of ['stdout.log', 'stderr.log', 'run.json']) {
+        for (const name of ['stdout.log', 'stderr.log', 'answer.md', 'run.json']) {
           const file = join(path, name);
           if (this.ordinaryFile(file)) unlinkSync(file);
         }

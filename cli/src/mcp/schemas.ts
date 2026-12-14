@@ -165,11 +165,12 @@ export const TOOL_SCHEMAS = {
   query_projects: z.object({
       ids: z.array(z.string()).optional(),
       related_to: z.array(z.string()).optional(),
+      related_from: z.array(z.string()).optional(),
       created_from: queryDateSchema(),
       created_to: queryDateSchema(),
       ended_from: queryDateSchema(),
       ended_to: queryDateSchema(),
-      status: z.enum(['open', 'closed']).optional(),
+      status: z.array(z.enum(['open', 'closed'])).optional(),
       search: querySearchSchema(),
     }).strict(),
   query_artifacts: z.object({
@@ -226,7 +227,7 @@ export const TOOL_SCHEMAS = {
       automationEdits: automationEditsSchema,
       id: z.string(),
       name: z.string().refine(value => value.trim().length > 0, 'name must be nonblank').optional(),
-      ended: z.string().refine(isWallMinute, 'ended must be a real floating time YYYY-MM-DDTHH:mm').nullable().optional(),
+      ended: z.string().refine(isWallMinute, 'Expected a real floating time YYYY-MM-DDTHH:mm').nullable().optional(),
       related_projects: relatedProjectsSchema.nullable().optional(),
       relatedProjectEdits: relatedProjectEditsSchema,
       body: z.string().optional(),
@@ -250,6 +251,7 @@ export const TOOL_SCHEMAS = {
       }).strict().nullable().optional(),
     }).strict(),
   show: z.object({
+      url: z.string().min(1).optional(),
       source: z.string().min(1).optional(),
       search: z.string().optional(),
       project: z.string().min(1).optional(),

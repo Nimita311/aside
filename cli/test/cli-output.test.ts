@@ -153,7 +153,7 @@ describe('CLI output', () => {
       ['plugin', 'cursor'],
       ['plugin', 'install', '--agent', 'claude', '--nope'],
       ['show', 'https://example.com'],
-      ['show', '#action/a', '#action/b'],
+      ['show', 'aside:/action/a', 'aside:/action/b'],
       ['show', '--dir', 'instance'],
       ['daemon', 'start', 'instance'],
       ['daemon', 'start', '--foreground', '/nonexistent'],

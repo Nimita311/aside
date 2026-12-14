@@ -18,23 +18,22 @@ higher-level project to the lower-level project.
 | Action text, state, or associated projects | `ActionWhere` |
 | Unassigned work or absent relationships | `ActionWhere.projectIds`, `ProjectRelationFilter.none` |
 | Project relationship targets and direction | `Project.relatedProjects`, `ProjectRelation.direction` |
-| Filter existing outgoing project relationships | `ProjectWhere.relatedTo` |
-| Find managed references to a record or attachment | `Query.backlinks`, `ManagedBacklinkPage` |
+| Filter by linked project IDs | `ProjectWhere.outgoingProjectIds`, `ProjectWhere.incomingProjectIds` |
+| Find managed references to a record or attachment | `Query.managedBacklinks`, `ManagedBacklinkPage` |
 | Counts and pagination | `ActionPage.offset`, `ActionPage.count`, `ActionPage.totalCount` |
 | Record consistency | `Instance.validation` |
 | Resolve an address or place to coordinates | `Query.geocodeAddress`, `GeocodeAddressInput` |
 | Open a view in the default browser | `Mutation.show` |
 | Get a URL to open in a chosen browser | `Mutation.showUrl` |
 
-Record fields such as `Entry.created`, `Project.name`, `Action.scheduled`, and
-`Artifact.content` are exposed directly. `filePath` gives the absolute containing
-Markdown file path; entries share a weekly file. Entry relationships return
-resolved projects and actions, whose IDs can be selected directly. Missing
-targets are omitted and reported by validation. Action queries also include recurring
+Record fields such as `Entry.createdAt`, `Project.name`, `Action.scheduled`, and
+`Artifact.primaryContent` are exposed directly. `filePath` gives the absolute containing
+Markdown file path. Entries share a weekly file. Missing relationship targets
+are omitted and reported by validation. Action queries also include recurring
 occurrences within the requested projection range; `Action.occurrence.projected` identifies
 unsaved occurrences computed from their template. Reading never saves them;
 editing returns a saved occurrence with `projected: false` and its saved ID,
-handle, and `filePath`. Unsaved projections have null `filePath` and `created`.
+handle, and `filePath`. Unsaved projections have null `filePath` and `createdAt`.
 The flag says whether the occurrence is saved; `Action.status` describes
 its lifecycle. Templates have a non-null `Action.recurrence` list, including `[]`
 when dormant, and a null status. Use `ActionWhere.recurrenceExists` to select or
@@ -46,16 +45,37 @@ edit behavior. Projections inherit their template's current project and artifact
 context. Use `Action.occurrence` when editing an individual repetition; its `template`
 resolves the template `Action`, and `template.id` supplies the edit identity.
 
+`Entry.projects`, `Entry.actions`, `Project.entries`, and `Action.entries` return
+one node per related record. Select `project`, `action`, or `entry` alongside
+`relationships`. A metadata tag gives `TAGGED`. A local Aside URL in the entry
+body pointing directly to the project or action gives `MENTIONED`. Both can apply.
+
+Omit `relationship` for either reason. Set it on a page or alongside `some`
+or `none` to filter by one reason. Matching nodes still report both when present.
+`EntryWhere.projectIds` and `EntryWhere.actionIds` match tags only.
+
+```graphql
+query ProjectMentions($id: ID!) {
+  project(id: $id) {
+    entries(relationship: MENTIONED) {
+      nodes { relationships entry { id description } }
+    }
+  }
+}
+```
+
 `Project.relatedProjects` returns one `ProjectRelation` per existing target.
-`OUTGOING` is declared here, `INCOMING` by the other project, and `BIDIRECTIONAL`
-means both declare the relationship. `outgoingDescription` and
-`incomingDescription` retain their respective descriptions. Use the `direction`
-list filter to select any combination before pagination; include `BIDIRECTIONAL`
-when selecting every relationship pointing in or out.
+`OUTGOING` means only this project declares the link, `INCOMING` only the other,
+and `BIDIRECTIONAL` both. Each declaration keeps its own description.
+
+Use the same `direction` list on the page or in `ProjectWhere.relatedProjects`
+alongside `some` or `none`. Used alone, it requires a matching link. Include
+`BIDIRECTIONAL` explicitly for reciprocal links. Both ID filters include them
+automatically. Links can form cycles, so track visited IDs during traversal.
 
 ## Find backlinks
 
-Use `Query.backlinks` with a canonical saved-record or managed-attachment handle
+Use `Query.managedBacklinks` with a saved-record or managed-attachment Aside URL
 in the selected instance. It finds references in Markdown, typed metadata,
 and instance instructions and settings. For an artifact, set
 `includeAttachments: true` to include links to its attachments along with
@@ -63,9 +83,9 @@ links to the artifact itself. Each row identifies the exact destination.
 
 ```graphql
 query FindBacklinks($handle: String!) {
-  backlinks(handle: $handle, limit: 20) {
-    complete issue offset count totalCount
-    nodes { sourceKind handle filePath field targetHandle }
+  managedBacklinks(handle: $handle, limit: 20) {
+    targetHandle complete issue offset count totalCount
+    nodes { sourceKind sourceHandle filePath field targetHandle }
   }
 }
 ```
@@ -96,7 +116,7 @@ query FindWording($pattern: String!) {
     actions: { regex: $pattern, status: [BACKLOG, SCHEDULED] }
   }, limit: 20) {
     totalCount count offset
-    hits { kind handle snippet record { filePath } }
+    nodes { kind handle snippet record { filePath } }
   }
 }
 ```
@@ -142,11 +162,11 @@ query {
     limit: 10
   ) {
     totalCount count offset model indexedChunks
-    hits {
+    nodes {
       kind handle snippet score
       record {
         filePath
-        ... on Entry { content created }
+        ... on Entry { body createdAt }
         ... on Project { name body }
       }
     }
@@ -175,8 +195,8 @@ Use `show` when Aside should open the system's default browser:
 
 ```graphql
 mutation {
-  show(input: { project: "2026-10-07-migration", detail: true }) {
-    url outcome error
+  show(input: { handle: "aside:/project/2026-10-07-migration" }) {
+    browserUrl outcome error
   }
 }
 ```
@@ -185,13 +205,15 @@ Use `showUrl` when the agent will open the view with its own browser tool:
 
 ```graphql
 mutation {
-  showUrl(input: { project: "2026-10-07-migration", detail: true })
+  showUrl(input: { handle: "aside:/project/2026-10-07-migration" })
 }
 ```
 
-Both accept `ShowInput`; empty input targets the active instance's timeline.
-Pass `source: "#artifact/<id>/<filename>"` to open an explicit timeline definition. It composes
-with `project` or `action`; content targets retain it as return context.
+Both accept a source-relative Aside URL in `ShowInput.handle`. Empty input opens
+the active instance's timeline. Set `timelineSourceUrl` to a query attachment handle
+to use its timeline definition. Filter by `projectId` or `actionId` and use
+`contains` for literal text. Opening an `entryId`, `artifactId`, or `assetPath`
+preserves the timeline as return context.
 `showUrl` returns an HTTP URL without opening or navigating a browser. Open it
 unchanged in the chosen browser. Local CLI/stdio URLs use localhost; HTTP MCP
 URLs use the public request origin. `show` opens the host default browser for
@@ -204,7 +226,7 @@ the client. Remote browser access uses deployment authentication.
 `Artifact`. Its `links` and `backlinks` return first-class records through
 `LinkPage`; `attachmentLinks` returns file targets through `AttachmentPage`.
 These direct references are separate from tagged/contextual associations.
-They resolve canonical handles and internal record/file links; code examples,
+They resolve Aside resource URLs and internal record/file links. Code examples,
 external URLs, self-references, and missing targets do not contribute to counts.
 Validation reports missing targets with their source file and target ID.
 
@@ -225,8 +247,7 @@ query References($id: ID!) {
 }
 fragment LinkedRecord on LinkTarget {
   __typename
-  id handle created description filePath
-  ... on Entry { content }
+  id handle createdAt description body filePath
   ... on Project { name }
   ... on Action { name status }
   ... on Artifact { name }
@@ -244,14 +265,14 @@ Allow untagged capture when a link is declined or no useful link fits.
 | Create an entry with contextual work | `Mutation.capture`, `CaptureInput` |
 | Amend the current entry | `Mutation.updateEntry`, `UpdateEntryInput` |
 | Replace or add/remove entry tags | `UpdateEntryInput.projects`, `UpdateEntryInput.actions` |
-| Link or create projects/actions | `ProjectLinkInput`, `ActionLinkInput` |
+| Link or create projects/actions | Each `ProjectLinkInput` or `ActionLinkInput` takes either `id` or `create`. Use bare IDs for `remove`. |
 
 ## Maintain projects, actions, and artifacts
 
 - Keep project facts and artifact content current.
 - Close completed projects to retain their history.
 - Routine edits need no entry; offer to capture an occasion or decision separately when worth preserving.
-- The server generates IDs and `created` timestamps; an entry's timestamp is always now. ID collisions are rejected before anything is written.
+- The server generates IDs and `createdAt` timestamps. New entries always use the current time. ID collisions are rejected before anything is written.
 - A scheduled action with a target calendar maps to an event. Its deadline, description, and body become event notes; include references useful when performing the work.
 - Edit the Aside action, not its derived event. Calendar-bound writes start synchronization automatically; inspect pending or failed sync with `Instance.calendarSync`.
 
@@ -259,8 +280,8 @@ Allow untagged capture when a link is declined or no useful link fits.
 | --- | --- |
 | Read current project / action / artifact content | `Query.project`, `Query.action`, `Query.artifact` |
 | Edit project facts, name, summary, or links | `Mutation.updateProject`, `UpdateProjectInput`, `RelatedProjectInput` |
-| Patch selected outgoing project relationships | `UpdateProjectInput.relatedProjects` |
-| Close or reopen a project | `UpdateProjectInput.ended` |
+| Patch selected outgoing project relationships | `UpdateProjectInput.relatedProjects` takes `projectId` and `description` for each `set` or `upsert` item. |
+| Close or reopen a project | `UpdateProjectInput.endedAt` |
 | Edit or resolve an action, saving a projection when needed | `Mutation.updateAction`, `UpdateActionInput` |
 | Create maintained content | `Mutation.createArtifact`, `CreateArtifactInput` |
 | Edit content or attachments | `Mutation.updateArtifact`, `UpdateArtifactInput` |
@@ -272,25 +293,25 @@ also supports `set` to replace its complete contents; `set: []` clears it, and
 `set` is exclusive with incremental operations. Omitted or null collection
 inputs and empty incremental lists preserve existing items. Entry `add` and
 `set` can link existing records or create new ones through the link inputs.
-Bodies accept replacement text;
-recurrence uses schedule commands and attachments use file imports/removals.
+Use `body` for Markdown or `bodyFile` for a server-local UTF-8 file.
+Recurrence uses schedule commands and attachments use file imports/removals.
 
 ## Delete saved records
 
 Use `Query.recordDeletionCheck(kind:, id:)` for a read-only check in the selected
-instance. Page through `backlinks(offset:, limit:)` to see each source handle,
+instance. Page through `managedBacklinks(offset:, limit:)` to see each source handle,
 file, authored field, and target handle, including links to an artifact's
 attachments. A non-null `blocker` means deletion cannot proceed.
 
 Use [bulk Markdown find-and-replace](#find-and-replace-in-markdown) for saved
 record bodies. Use typed updates for metadata such as entry tags, related
-projects, and automation prompts, and use `Mutation.updateInstance` for instance
+projects, automation prompts, and result projects. Use `Mutation.updateInstance` for instance
 instructions. Recheck after editing.
 
 Use `Mutation.deleteEntry`, `Mutation.deleteProject`, `Mutation.deleteAction`,
 or `Mutation.deleteArtifact` with the saved record ID. Each mutation checks
 backlinks again before writing and returns `deleted`, `error`, and paged
-`backlinks`. A blocked deletion signals failure and keeps the blocker in
+`managedBacklinks`. A blocked deletion signals failure and keeps the blocker in
 `extensions.mutations` with empty `changes`. Artifact deletion includes its
 managed attachments. Read confirmed effects before retrying a partial write.
 
@@ -340,15 +361,15 @@ effective query without editing the definition.
 }
 ```
 
-The query selects an entry-page connection, including `nodes { id }`, under a
-root or singular parent. Add `result` with the response path, such as
+Select one entry page at the root or under a singular parent. Use `nodes { id }`
+for `Query.entries` and `Artifact.entries`, or `nodes { entry { id } }` for
+`Project.entries` and `Action.entries`. Add `result` with the response path, such as
 `"project.feed"`, when several entry pages are selected. Optional `operationName`
 selects a named query. Native browsing combines its predicates with the query
 before pagination, retains the authored ascending or descending creation order,
 and supplies the page fields it needs. Test the query through `query`, then use
-`showUrl(input: { source: "#artifact/<id>/decisions.json" })` to open it.
-Sidebar sections explicitly reference timeline attachments or entity handles;
-the webapp does not discover views by scanning filenames.
+`showUrl(input: { timelineSourceUrl: "aside:/artifact/<id>/decisions.json" })` to open it.
+Sidebar sections explicitly reference the views and query attachments they open.
 
 ## Define the sidebar
 
@@ -366,35 +387,33 @@ mutation SetSidebar($sidebar: [SidebarSectionInput!]!) {
 
 ```json
 {"sidebar":[{"title":"Focus","items":[
-  {"label":"Recent decisions","timeline":"#artifact/2026-10-12-review/decisions.json"},
-  {"label":"Aurora entries","timeline":"#project/2026-10-12-aurora"},
-  {"label":"Aurora brief","entity":"#project/2026-10-12-aurora"},
-  {"label":"Dashboard","entity":"#artifact/2026-10-12-dashboard/index.html"}
+  {"label":"Recent decisions","timeline":"aside:/artifact/2026-10-12-review/decisions.json"},
+  {"label":"Aurora entries","timeline":"aside:/project/2026-10-12-aurora"},
+  {"label":"Aurora brief","entity":"aside:/project/2026-10-12-aurora"},
+  {"label":"Dashboard","entity":"aside:/artifact/2026-10-12-dashboard/index.html"}
 ]}]}
 ```
 
 Sections and items are ordered arrays without IDs. Titles and labels are
 optional. Each item contains exactly one target key. `timeline` accepts a
-project/action handle, date jump, date-range filter, literal search string, or
-explicit query attachment handle. It does not provide artifact-backlink filters.
-`entity` opens the existing typed record/content reader; HTML fills the viewport.
-A canonical `aside://<instance>/<route>` can capture composed native browsing
-state. User Pin/Unpin edits this same list. Omission preserves it, `[]` clears it,
+project/action URL, date jump, date-range filter, literal search string, or
+explicit query attachment URL. `entity` opens the record or content reader.
+HTML fills the viewport. User Pin/Unpin edits this same list. Omission preserves it, `[]` clears it,
 and supplying a list replaces it atomically while retaining other settings and
 the instance body. Query attachments are managed separately with artifact APIs.
 
 ## Retrieve and attach files
 
-`Artifact.content` is `MarkdownContent` (`text`) for a nonblank body, or
+`Artifact.primaryContent` is `MarkdownContent` (`text`) for a nonblank body, or
 `Attachment` for a blank body with exactly one indexed attachment. It is null
 when the body is blank and there are zero or multiple attachments. `attachments`
 includes all attachments; Markdown content can have supporting files. File bytes
-are not included in query responses. Write Markdown through artifact input `body`.
+are not included in query responses. Read and write Markdown through `body`.
 
 ```graphql
 query ReadArtifact($id: ID!) {
   artifact(id: $id) {
-    content {
+    primaryContent {
       __typename
       ... on MarkdownContent { text }
       ... on Attachment { filename handle filePath error }
@@ -408,4 +427,4 @@ query ReadArtifact($id: ID!) {
 - Attachment content is outside both regex and semantic record search: `ArtifactWhere.regex`, `Query.search`.
 - Import, replace, and remove files through artifact mutations above. Use returned `Attachment.handle` values in content.
 - Attachment references associate their parent artifact with context; backlinks remain specific to the exact target.
-- Import with `CreateArtifactInput.attachments` or `UpdateArtifactInput.attachments` (`ArtifactAttachmentInput`); remove exact filenames with `UpdateArtifactInput.removeAttachments`.
+- Import with `CreateArtifactInput.attachments` or `UpdateArtifactInput.upsertAttachments` (`ArtifactAttachmentInput`). Remove exact filenames with `UpdateArtifactInput.removeAttachments`.

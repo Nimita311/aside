@@ -94,7 +94,7 @@ async function attachmentFixture() {
   writeFileSync(attachment, 'Published attachment instructions.');
   writeFileSync(join(f.root, '.aside'), '{}\n');
   writeFileSync(f.artifactFile, '---\nname: File instructions\ncreated: 2026-10-30T09:00\n---\n');
-  writeFileSync(f.projectFile, `---\nname: Owner project\ncreated: 2026-10-30T09:00\n---\n#artifact/${artifact}/instructions.txt\n`);
+  writeFileSync(f.projectFile, `---\nname: Owner project\ncreated: 2026-10-30T09:00\n---\naside:/artifact/${artifact}/instructions.txt\n`);
   await f.host.data(f.root, true);
   f.rebuild.mockClear(); f.refresh.mockClear(); f.invalidate.mockClear();
   return {...f, directory, attachment};
@@ -268,7 +268,7 @@ describe('shared source ownership contracts', () => {
     expect(refreshed.data).toEqual({artifact: {content: null, attachments: []},
       project: {attachmentLinks: {totalCount: 0, nodes: []}, links: {totalCount: 0}}});
     expect(refreshed.extensions.diagnostics).toContainEqual(expect.objectContaining({
-      message: expect.stringContaining(`#artifact/${artifact}/instructions.txt`),
+      message: expect.stringContaining(`aside:/artifact/${artifact}/instructions.txt`),
     }));
     expectReadOwnership(f);
   });
@@ -308,7 +308,7 @@ describe('shared source ownership contracts', () => {
     writeFileSync(f.artifactFile, '---\nname: File prompt\ncreated: 2026-10-30T09:00\nattachments: [prompt.txt]\n---\n');
     await f.host.data(f.root, true);
     const args = normalizeMutationArguments('updateInstance', {input: {automations: {upsert: [{name: 'digest',
-      schedule: {at: '2099-01-01T00:00:00Z'}, run: {model: 'CUSTOM', prompt: {existingId: artifact}}}]}}});
+      schedule: {at: '2099-01-01T00:00:00Z'}, execution: {model: 'CUSTOM', instructionArtifact: {existingId: artifact}}}]}}});
     access.protect([f.root]);
     access.allow({paths: [join(f.root, 'artifacts'), join(f.root, 'artifacts', '2026'), directory, attachment],
       operations: ['read'], reason: 'Read the selected prompt attachment and validate its managed ancestors'}, () => {

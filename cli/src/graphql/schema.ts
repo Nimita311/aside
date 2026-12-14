@@ -1,4 +1,5 @@
-import { graphQLSDL } from './sdl.js';
+import { normalizeFieldArguments, resolverField } from './field-names.js';
+import { graphQLDocument } from './sdl.js';
 import { ExecutionBudget, GraphQLBudgetError, executeWithBudget, type ExecutionLimits } from './execution-budget.js';
 import { automationRunRuntime } from './automation-runtime.js';
 import { DelegationView } from './delegations.js';
@@ -7,7 +8,7 @@ import { catalogFor, type ModelCatalogSnapshot } from '../automation/models.js';
 import { AutomationView, executionView, type AutomationOwner } from './automations.js';
 import { buildReferenceGraph, type ReferenceGraph } from './references.js';
 import {
-  buildSchema, printSchema, getOperationAST, getArgumentValues, getVariableValues, getDirectiveValues, GraphQLSkipDirective, GraphQLIncludeDirective, valueFromASTUntyped, GraphQLError, GraphQLScalarType, AbortedGraphQLExecutionError,
+  buildASTSchema, printSchema, getOperationAST, getArgumentValues, getVariableValues, getDirectiveValues, GraphQLSkipDirective, GraphQLIncludeDirective, valueFromASTUntyped, GraphQLError, GraphQLScalarType, AbortedGraphQLExecutionError,
   Kind as ASTKind, parse, validate, type DocumentNode, type GraphQLEnumType, type SelectionNode, type GraphQLResolveInfo, type GraphQLSchema, type FieldNode,
 } from 'graphql';
 import type { Store } from '../source/store.js';
@@ -16,8 +17,9 @@ import { artifactContentFilename } from '../core/artifact.js';
 import { isAbsolute, resolve } from 'node:path';
 import { isCalendarDate } from '../core/scheduling.js';
 import { assertRecurrence } from '../core/recurrence.js';
-import { artifactHandle, parseArtifactHandle } from '../core/artifact-reference.js';
+import { artifactHandle } from '../core/artifact-reference.js';
 import { parseContentHandle } from '../core/content-reference.js';
+import type { MarkdownRegion } from '../core/regions.js';
 import { prepareAutomationPrompts } from './automation-prompts.js';
 import { QueryView, status, type DefaultProjectionRange, type Kind, type RecordNode } from './query.js';
 import type { SearchMatcher } from '../mcp/search.js';
@@ -36,8 +38,10 @@ import { systemInfoView, calendarSystemPayload, calendarSyncPayload, type System
 import type { ShowArgs, ShowPayload } from '../mcp/tools/show.js';
 import { eventTitlePrefixes, type InstanceRecord, type ParseIssue, type ParseResult } from '../core/types.js';
 import type { AutomationRuntimeSnapshot, AutomationLogPage, AutomationLogStream } from './automation-runtime.js';
-import { mutationOperations, type MutationField, normalizeMutationArguments, normalizeActionStatus, authoredAutomationModels } from './inputs.js';
-import { summarizeMutationError, deriveMutationPayloadIds, isFullMutationFailure } from './results.js';
+import { mutationOperations, type MutationField, normalizeMutationArguments, normalizeActionStatus, authoredAutomationModels, prepareRecordWrite } from './inputs.js';
+import { resolveMutationRefs } from '../core/mutation-reference.js';
+import { checkMutationRefErrors } from './mutation-references.js';
+import { summarizeMutationError, deriveMutationPayloadIds, failedGraphQLResult, isFullMutationFailure } from './results.js';
 import { MutationWriteError, type MutationResult } from '../source/mutation-result.js';
 import type { GraphQLUsageLog, UsageRequest } from './usage.js';
 import { normalizeGeocodeAddressInput, type GeocodeAddressInput, type GeocodeAddressResult } from '../mcp/geocoding.js';
@@ -59,7 +63,10 @@ export interface MutationOutcome {
 }
 /** The owner executes the primary operation and any prepared linked writes in
  * one transaction, then publishes its final receipt and readback status. */
-export interface MutationPlan {operation: string; input: Record<string, unknown>; beforeWrite?: () => void}
+export interface MutationPlan {
+  operation: string; input: Record<string, unknown>; beforeWrite?: () => void;
+  now?: Date; entryTime?: Date;
+}
 export type MutationRunner = (prepare: () => MutationPlan) => MutationOutcome & {mutationResult: MutationResult};
 export interface GraphQLResult {
   [key: string]: unknown;
@@ -75,10 +82,10 @@ const errorGuidance = (message: string) => message.replace(/^Invalid create_inst
 // These are API views and typed inputs over the existing records, not new stored
 // entities or relationships. All persistence stays in the original handlers.
 export function buildGraphQLSchema(): GraphQLSchema {
-  const schema = buildSchema(graphQLSDL());
+  const schema = buildASTSchema(graphQLDocument());
 
   // Reuse domain values while exposing familiar GraphQL enum spellings.
-  for (const type of ['ActionStatus', 'ProjectStatus', 'ProjectRelationDirection', 'AutomationOverlap', 'AutomationRunStatus', 'AutomationLogStream',
+  for (const type of ['ActionStatus', 'ProjectStatus', 'ProjectRelationDirection', 'RegionKind', 'AutomationOverlap', 'AutomationRunStatus', 'AutomationLogStream',
     'SearchRecordKind', 'CalendarSyncState', 'DeletableRecordKind', 'ManagedBacklinkSourceKind']) {
     for (const value of (schema.getType(type) as GraphQLEnumType).getValues()) value.value = value.name.toLowerCase();
   }
@@ -182,7 +189,7 @@ function needsSearchRanking(info: GraphQLResolveInfo): boolean {
   const selected = (selection: SelectionNode): boolean => {
     if (getDirectiveValues(GraphQLSkipDirective, selection, info.variableValues)?.if === true
       || getDirectiveValues(GraphQLIncludeDirective, selection, info.variableValues)?.if === false) return false;
-    if (selection.kind === ASTKind.FIELD) return ['hits', 'model', 'indexedChunks'].includes(selection.name.value);
+    if (selection.kind === ASTKind.FIELD) return ['nodes', 'hits', 'model', 'indexedChunks'].includes(selection.name.value);
     if (selection.kind === ASTKind.FRAGMENT_SPREAD) {
       if (visited.has(selection.name.value)) return false;
       visited.add(selection.name.value);
@@ -195,7 +202,7 @@ function needsSearchRanking(info: GraphQLResolveInfo): boolean {
 
 // Request limits and operation selection, stated once for preflight and execution.
 function parseOperation(mode: 'query' | 'mutation', args: GraphQLArgs) {
-  if (args.document.length > 64_000 || JSON.stringify(args.variables ?? {}).length > 256_000) throw new GraphQLError('GraphQL request is too large. Supply long content through contentFile or bodyFile.');
+  if (args.document.length > 64_000 || JSON.stringify(args.variables ?? {}).length > 256_000) throw new GraphQLError('GraphQL request is too large. Supply long Markdown through bodyFile.');
   checkVariables(args.variables);
   const document = parse(args.document, { maxTokens: 5_000 });
   checkSelections(document);
@@ -229,6 +236,8 @@ export interface GraphQLExecutionOptions extends ExecutionLimits, SystemInfoOpti
   onInstancePathError?: () => void;
   /** Resolve requested cross-instance content through its lifecycle owner. */
   resolveStore?: (path: string) => Store | undefined;
+  /** Resolve a qualified resource authority in this request's workspace. */
+  localResourceAuthority?: (path: string) => string | undefined;
   /** Read already loaded metadata without activating an instance or its features. */
   loadedInstance?: (path: string) => ParseResult<InstanceRecord> | undefined;
   executionContext?: (path: string) => ExecutionContextSnapshot | undefined;
@@ -270,7 +279,7 @@ export async function executeGraphQL(
     return result;
   } catch (error) {
     if (!(error instanceof GraphQLBudgetError)) throw error;
-    result = { errors: [{ message: error.message }], extensions: { diagnostics: [], complete: false, mutations: [], defaultProjectionRanges: [] } };
+    result = failedGraphQLResult([{message: error.message}]);
     return result;
   } finally {
     if (mode === 'mutation' && changedRoots.size && options.onMutation) {
@@ -289,9 +298,15 @@ async function executeGraphQLImpl(
 ): Promise<GraphQLResult> {
   const recordChanges = (root: string, changes: MutationResult['changes'], identity?: string) => {
     if (changes.length) changedRoots.add(root);
-    usage?.changes(root, changes, identity ?? (store?.getDataDir() === root ? store.getManifest().id : metadata(root).value.manifest.id));
+    // Record mutations already captured their identity in openView. Usage
+    // logging must not require another successful read after a durable write.
+    usage?.changes(root, changes, identity);
   };
-  const results: {operation: string; error: string | null; changes: MutationResult['changes']; notices?: LocationWriteNotice[]}[] = [];
+  const results: {operation: string; responseKey?: string; error: string | null; changes: MutationResult['changes']; notices?: LocationWriteNotice[]}[] = [];
+  const recordReceipt = (info: GraphQLResolveInfo, error: string | null, changes: MutationResult['changes'] = [], notices?: LocationWriteNotice[]) => {
+    const operation = info.fieldName, responseKey = String(info.path.key);
+    results.push({operation, ...(responseKey === operation ? {} : {responseKey}), error, changes, ...(notices?.length ? {notices} : {})});
+  };
   const calendarSyncSnapshots = new Map<string, ReturnType<typeof calendarSyncPayload>>();
   const metadataSnapshots = new Map<string, ParseResult<InstanceRecord>>();
   const executionSnapshots = new Map<string, ExecutionContextSnapshot | undefined>();
@@ -310,7 +325,12 @@ async function executeGraphQLImpl(
   let viewSourceVersion: string | undefined;
   let instanceRecord: InstanceRecord | null = null;
   const scopedViews = new Map<string, QueryView>();
-  const nodePaths = new WeakMap<RecordNode, string>();
+  const nodePaths = new WeakMap<object, string>();
+  const nodePath = (node: object) => {
+    const path = nodePaths.get(node);
+    if (path === undefined) throw new GraphQLError('Cannot resolve the owning instance for this record.');
+    return path;
+  };
   const referenceGraphs = new WeakMap<QueryView, {actions: number; graph: ReferenceGraph}>();
   const referenceIssues: ParseIssue[] = [];
   const openView = (path: string, source: Store) => {
@@ -318,11 +338,11 @@ async function executeGraphQLImpl(
     // A managed owner supplies the additional configuration capability.
     const context = options.executionContext?.(path) ?? source.getExecutionContext?.();
     if (context) executionSnapshots.set(path, structuredClone(context));
-    const snapshot = new QueryView(source, options.matcher, options.signal, budget.exceed);
+    // The view registers both saved records and occurrences generated after it opens.
+    const snapshot = new QueryView(source, options.matcher, options.signal, budget.exceed, node => nodePaths.set(node, path));
     const identity = source.getInstance()?.manifest.id ?? '';
     usage?.touch(path, identity);
     scopedViews.set(path, snapshot);
-    for (const collection of Object.values(snapshot.records)) for (const node of collection.values()) nodePaths.set(node, path);
     return snapshot;
   };
   const validations = new Map<string, ReturnType<typeof validateInstance>>();
@@ -358,7 +378,13 @@ async function executeGraphQLImpl(
   };
   const touchActive = () => {
     const active = options.instances?.registry.activeInstance;
-    if (active) usage?.touch(active, metadata(active).value.manifest.id);
+    if (!usage || !active) return;
+    // The owner may have gone away while the browser was opening. In that
+    // case keep the identity captured at request start or instance selection.
+    try {
+      const identity = options.loadedInstance?.(active)?.value.manifest.id;
+      if (identity !== undefined) usage.touch(active, identity);
+    } catch { /* Usage logging cannot change the outcome of a completed effect. */ }
   };
   const metadataInstance = <T extends {path: string}>(info: T) => {
     const record = metadata(info.path).value;
@@ -404,7 +430,7 @@ async function executeGraphQLImpl(
     catalogs.set(path, snapshot); catalogContexts.set(path, context.revision);
     return snapshot;
   };
-  const extension = () => {
+  const extension = (hasErrors: boolean) => {
     const diagnostics = [...new Map([...(options.instances?.diagnostics ?? []), ...[...scopedViews].flatMap(([path, value]) => value.issues.map(issue =>
       issue.file && !isAbsolute(issue.file) && !issue.file.startsWith('#') ? {...issue, file: resolve(path, issue.file)} : issue)),
       ...referenceIssues, ...runtimeIssues, ...[...catalogs].flatMap(([path, value]) => value.diagnostics.map<ParseIssue>(message => ({severity: 'warning', code: 'model_discovery', file: resolve(path, '.aside'), message})))]
@@ -414,7 +440,7 @@ async function executeGraphQLImpl(
       const previous = ranges.get(range.path);
       ranges.set(range.path, {...range, templates: [...new Set([...(previous?.templates ?? []), ...range.templates])].sort()});
     }
-    return { diagnostics, complete: diagnostics.length === 0, mutations: results,
+    return { diagnostics, complete: !hasErrors && diagnostics.length === 0, mutations: results,
       defaultProjectionRanges: [...ranges.values()].sort((a, b) => a.path.localeCompare(b.path)) };
   };
   try {
@@ -454,7 +480,7 @@ async function executeGraphQLImpl(
     };
     const schema = GRAPHQL_SCHEMA;
     const errors = validate(schema, document);
-    if (errors.length) return { errors: errors.map(error => error.toJSON()), extensions: extension() };
+    if (errors.length) return { errors: errors.map(error => error.toJSON()), extensions: extension(true) };
     if (mode === 'query') usage?.executing();
     // Record roots share one loaded snapshot with instance metadata regardless
     // of sibling field order; metadata-only inspections remain passive.
@@ -466,13 +492,18 @@ async function executeGraphQLImpl(
     const prepared = new WeakMap<FieldNode, Record<string, unknown>>();
     if (mode === 'mutation') {
       const variableResult = getVariableValues(schema, operation.variableDefinitions ?? [], args.variables ?? {});
-      if (variableResult.errors) return {errors: variableResult.errors.map(error => error.toJSON()), extensions: extension()};
+      if (variableResult.errors) return {errors: variableResult.errors.map(error => error.toJSON()), extensions: extension(true)};
       let scope = root;
       for (const selection of rootFields) {
         scope = selectedPath(selection, variableResult.variableValues.coerced) ?? scope;
-        if (selection.name.value in mutationKinds) {
-          const field = schema.getMutationType()!.getFields()[selection.name.value];
-          const input = normalizeMutationArguments(selection.name.value, getArgumentValues(field, selection, variableResult.variableValues));
+        const name = selection.name.value;
+        if (name === 'show' || name === 'showUrl') {
+          const field = schema.getMutationType()!.getFields()[name];
+          const values = getArgumentValues(field, selection, variableResult.variableValues);
+          prepared.set(selection, normalizeFieldArguments(values, field.args));
+        } else if (name in mutationKinds) {
+          const field = schema.getMutationType()!.getFields()[name];
+          const input = normalizeMutationArguments(name, getArgumentValues(field, selection, variableResult.variableValues));
           const names = authoredAutomationModels(input);
           let choices = scope && catalogs.get(scope);
           if (names.length && scope && !choices) {
@@ -517,7 +548,7 @@ async function executeGraphQLImpl(
       if (view && store?.getDataDir() === info.path) return snapshotInstance();
       return metadataInstance(info);
     };
-    roots.show = async ({ input }: { input: ShowArgs }) => {
+    roots.show = async ({ input }: { input: ShowArgs }, info: GraphQLResolveInfo) => {
       effectAllowed();
       if (!options.show) throw new Error('Show operations require an MCP session.');
       const result = await options.show(input);
@@ -525,29 +556,33 @@ async function executeGraphQLImpl(
       const error = result.outcome === 'UNAVAILABLE'
         ? 'Could not open the default browser. Open the returned URL manually, or call showUrl with the same input.'
         : null;
-      results.push({operation: 'show', error, changes: []});
+      recordReceipt(info, error);
       return {...result, error};
     };
-    roots.showUrl = async ({ input }: { input: ShowArgs }) => {
+    roots.showUrl = async ({ input }: { input: ShowArgs }, info: GraphQLResolveInfo) => {
       effectAllowed();
       if (!options.showUrl) throw new Error('Show URL operations require an MCP session.');
       const url = await options.showUrl(input);
       touchActive();
-      results.push({operation: 'showUrl', error: null, changes: []});
+      recordReceipt(info, null);
       return url;
     };
-    roots.requestCalendarAccess = async () => {
+    roots.requestCalendarAccess = async (_input: unknown, info: GraphQLResolveInfo) => {
       effectAllowed();
       if (!options.requestCalendarAccess) throw new Error('Calendar authorization requires an MCP session.');
       const payload = calendarSystemPayload(await options.requestCalendarAccess());
-      results.push({operation: 'requestCalendarAccess', error: payload.error, changes: []});
+      recordReceipt(info, payload.error);
       return payload;
     };
     for (const field of ['selectInstance', 'createInstance'] as const) {
-      roots[field] = async ({ path, input }: any) => {
+      roots[field] = async ({ path, input }: any, info: GraphQLResolveInfo) => {
         effectAllowed();
         let result;
         try {
+          if (field === 'createInstance' && typeof input.body === 'string') {
+            const {errors} = resolveMutationRefs(input.body, new Map());
+            checkMutationRefErrors(errors.map(message => `input.body: ${message}`), []);
+          }
           result = field === 'selectInstance' ? await session().selectInstance(path) : await session().createInstance(input);
         } catch (error) {
           activationFailure = errorMessage(error);
@@ -559,7 +594,7 @@ async function executeGraphQLImpl(
           ...(result.error ? {recovery: result.error} : {})};
         const error = summarizeMutationError(mutationResult);
         recordChanges(result.instance.path, mutationResult.changes, result.instance.id);
-        results.push({operation: field, error, changes: mutationResult.changes});
+        recordReceipt(info, error, mutationResult.changes);
         // Following mutation fields must use the newly active store.
         view = undefined; store = undefined; instanceRecord = null; dropDerived(); scopedViews.clear();
         if (result.error) activationFailure = result.error;
@@ -612,15 +647,14 @@ async function executeGraphQLImpl(
           runtime: () => executionRuntime(path),
           ...(options.automationLog ? {output: (id, stream, offset, limit) => options.automationLog!(path, id, stream, offset, limit)} : {}),
           resolveArtifactPrompt: (prompt, owner, name) => {
-            const ref = parseArtifactHandle(prompt)!;
-            const artifact = scopedRecords(path).records.artifact.get(ref.id);
+            const artifact = scopedRecords(path).records.artifact.get(prompt);
             if (artifact) return artifact;
             runtimeIssues.push({severity: 'error', code: 'automation_prompt', file: owner.filePath, field: `automations.${name}.run.prompt`,
-              message: `Prompt artifact ${ref.id} is missing. Query artifacts or create a prompt artifact and update the automation.`});
+              message: `Prompt artifact ${prompt} is missing. Query artifacts or create a prompt artifact and update the automation.`});
             return null;
           },
           instanceOwner: () => instanceOwner(path),
-          action: id => actionNode(path, id),
+          action: id => scopedRecords(path).action(id),
           actionAutomation: node => delegationView(path).node(node.id, node.record, node.filePath ?? undefined),
           projectOwner: id => {
             const node = scopedRecords(path).records.project.get(id);
@@ -631,13 +665,8 @@ async function executeGraphQLImpl(
       }
       return value;
     };
-    const actionNode = (path: string, id: string) => {
-      const node = scopedRecords(path).action(id);
-      if (node) nodePaths.set(node, path);
-      return node;
-    };
     for (const [kind, plural] of Object.entries({ entry: 'entries', project: 'projects', action: 'actions', artifact: 'artifacts' }) as [Kind, string][]) {
-      roots[kind] = ({ id }: { id: string }) => kind === 'action' ? actionNode(store!.getDataDir(), id) ?? null : records().records[kind].get(id) ?? null;
+      roots[kind] = ({ id }: { id: string }) => kind === 'action' ? records().action(id) ?? null : records().records[kind].get(id) ?? null;
       roots[plural] = (input: any, info: GraphQLResolveInfo) => records().list(kind, input, undefined, undefined, needsRecordNodes(info), projectionPath(info));
     }
     roots.search = async (input: UnifiedSearchInput, info: GraphQLResolveInfo) => {
@@ -678,17 +707,19 @@ async function executeGraphQLImpl(
       if (!options.bulkMarkdownEditPreview) throw new GraphQLError('Bulk Markdown edits require an Aside daemon session.');
       return options.bulkMarkdownEditPreview(planId);
     };
-    roots.applyBulkMarkdownEdit = async ({planId}: {planId: string}) => {
+    roots.applyBulkMarkdownEdit = async ({planId}: {planId: string}, info: GraphQLResolveInfo) => {
       effectAllowed();
       if (!options.applyBulkMarkdownEdit) throw new GraphQLError('Bulk Markdown edits require an Aside daemon session.');
       const {root, instanceId, result, readbackError} = await options.applyBulkMarkdownEdit(planId, {
         ...requestOptions,
         checkReceiptBudget(bytes) {
+          if (info.path.key !== info.fieldName) bytes += Buffer.byteLength(`,"responseKey":${JSON.stringify(info.path.key)}`);
           for (const receipt of results) {
             bytes += 1 + Buffer.byteLength(JSON.stringify(receipt));
-            if (bytes > BULK_MARKDOWN_RECEIPT_BYTES_LIMIT) {
-              throw new GraphQLError('Combined mutation receipts would be too large. Apply this bulk edit in a separate request.');
-            }
+            if (bytes > BULK_MARKDOWN_RECEIPT_BYTES_LIMIT) break;
+          }
+          if (bytes > BULK_MARKDOWN_RECEIPT_BYTES_LIMIT) {
+            throw new GraphQLError('Combined mutation receipts would be too large. Apply this bulk edit in a separate request without an alias.');
           }
         },
       });
@@ -696,40 +727,49 @@ async function executeGraphQLImpl(
       const error = summarizeMutationError(result, {message: readbackError ? `Saved changes could not be read back: ${readbackError}` : undefined});
       if (isFullMutationFailure(result)) throw new GraphQLError(error!);
       if (result.changes.length) invalidateMutationViews(root);
-      results.push({operation: 'applyBulkMarkdownEdit', error, changes: result.changes});
+      recordReceipt(info, error, result.changes);
       const records = result.changes.filter(change => ['entry', 'project', 'action', 'artifact'].includes(change.kind));
       return {changedRecords: records.length, changedFiles: new Set(records.flatMap(change => change.path ? [change.path] : [])).size, error};
+    };
+    const reportBacklinkIssue = (issue?: string) => {
+      if (issue) referenceIssues.push({severity: 'error', code: 'managed_backlinks_incomplete', message: issue});
     };
     roots.backlinks = async ({handle, includeAttachments, offset, limit}: BacklinkPagination & {handle: string; includeAttachments?: boolean | null}) => {
       if (!options.managedBacklinks) throw new GraphQLError('Managed backlinks require an Aside daemon session.');
       budget.check();
-      const target = parseContentHandle(handle);
-      if (!target) throw new GraphQLError('Provide the handle of a saved entry, project, action, artifact, or managed attachment.');
+      const selected = records();
+      const authority = options.localResourceAuthority && store
+        ? options.localResourceAuthority(store.getDataDir()) : selected.localResourceAuthority;
+      const target = parseContentHandle(handle, authority);
+      if (!target || target.occurrence) throw new GraphQLError('Provide the Aside URL of a saved entry, project, action, artifact, or managed attachment in the selected instance.');
       if (target.kind === 'artifact') artifactHandle(target.id, target.filename);
       if (includeAttachments && (target.kind !== 'artifact' || target.filename !== undefined)) {
-        throw new GraphQLError('includeAttachments requires an artifact record handle.');
+        throw new GraphQLError('includeAttachments requires an artifact record URL.');
       }
       const observed = await options.managedBacklinks(target, includeAttachments === true, requestOptions);
-      if (observed.issue) referenceIssues.push({severity: 'error', code: 'managed_backlinks_incomplete', message: observed.issue});
+      reportBacklinkIssue(observed.issue);
       return observed.found || observed.issue ? managedBacklinkPage(observed, {offset, limit}) : null;
     };
     roots.recordDeletionCheck = async ({kind, id}: {kind: Kind; id: string}) => {
       if (!options.recordDeletionCheck) throw new GraphQLError('Record deletion checks require an Aside daemon session.');
       budget.check();
-      return deletionCheckPayload(await options.recordDeletionCheck(kind, id, requestOptions));
+      const check = await options.recordDeletionCheck(kind, id, requestOptions);
+      reportBacklinkIssue(check.issue);
+      return deletionCheckPayload(check);
     };
     for (const [field, kind] of Object.entries({deleteEntry: 'entry', deleteProject: 'project', deleteAction: 'action', deleteArtifact: 'artifact'} as const)) {
-      roots[field] = async ({id}: {id: string}) => {
+      roots[field] = async ({id}: {id: string}, info: GraphQLResolveInfo) => {
         effectAllowed();
         if (!options.deleteRecord) throw new GraphQLError('Record deletion requires an Aside daemon session.');
         const {root, instanceId, result, readbackError, ...check} = await options.deleteRecord(kind, id, requestOptions);
+        reportBacklinkIssue(check.issue);
         const payload = deletionCheckPayload(check);
         recordChanges(root, result.changes, instanceId);
         const writeError = summarizeMutationError(result, {message: readbackError && `Saved changes could not be read back: ${readbackError}`});
         const error = [payload.blocker, writeError].filter(Boolean).join(' ') || null;
         if (isFullMutationFailure(result) && !payload.blocker) throw new GraphQLError(error!);
         if (result.changes.length) invalidateMutationViews(root);
-        results.push({operation: field, error, changes: result.changes});
+        recordReceipt(info, error, result.changes);
         const deleted = result.changes.some(change => change.kind === kind && change.id === check.id && change.effect === 'REMOVED');
         return {...payload, deleted, error};
       };
@@ -740,12 +780,12 @@ async function executeGraphQLImpl(
       artifact: id => scopedRecords(path).records.artifact.get(id),
       automations: automationView(path),
     });
-    roots.runDelegation = async ({id}: {id: string}) => {
+    roots.runDelegation = async ({id}: {id: string}, info: GraphQLResolveInfo) => {
       effectAllowed(); records();
       if (!options.runDelegation) throw new GraphQLError('Delegation execution requires a daemon session.');
       const path = store!.getDataDir();
       const dispatch = await options.runDelegation(path, id);
-      results.push({operation: 'runDelegation', error: null, changes: []});
+      recordReceipt(info, null);
       runtimeSnapshots.delete(path);
       refreshView();
       return automationView(path).runNode(automationRunRuntime(dispatch.run));
@@ -755,7 +795,7 @@ async function executeGraphQLImpl(
       roots[field] = async (inputArgs: any, info: GraphQLResolveInfo) => {
         effectAllowed();
         const preparedInput = prepared.get(info.fieldNodes[0]) ?? normalizeMutationArguments(field, inputArgs);
-        const {id, input} = preparedInput;
+        const {id} = preparedInput;
         store = typeof source === 'function' ? source() : source;
         if (!options.mutate) throw new Error('GraphQL mutations are unavailable.');
         if (options.signal?.aborted) throw new Error('GraphQL request cancelled.');
@@ -775,10 +815,12 @@ async function executeGraphQLImpl(
             // record-dependent plan. Discard an earlier request projection.
             view = undefined; instanceRecord = null;
             records();
+            const {args, timing} = prepareRecordWrite(store!, field, inputArgs, preparedInput);
+            const {input} = args;
             let operation = name;
             let values = { ...input, ...(id === undefined ? {} : { id }) };
             if (name === 'update_action') {
-              const action = actionNode(store!.getDataDir(), id);
+              const action = records().action(id);
               if (action && !action.projected) values.id = action.id;
               if (action?.projected) {
                 if (input.recurrence !== undefined) throw new GraphQLError('Recurrence commands apply to the template action, not an occurrence.');
@@ -788,7 +830,7 @@ async function executeGraphQLImpl(
               }
             }
             if (kind === 'action') {
-              let current = id === undefined ? undefined : actionNode(store!.getDataDir(), id)?.record.frontMatter;
+              let current = id === undefined ? undefined : records().action(id)?.record.frontMatter;
               if (operation === 'update_occurrence') {
                 const matching = [...records().records.action.values()].find(node =>
                   node.record.frontMatter.occurrence?.template === values.template
@@ -797,8 +839,8 @@ async function executeGraphQLImpl(
               }
               values = normalizeActionStatus(values, current ?? {});
             }
-            const beforeWrite = prepareAutomationPrompts(store!, preparedInput);
-            return {operation, input: values, beforeWrite};
+            const beforeWrite = prepareAutomationPrompts(store!, args);
+            return {operation, input: values, beforeWrite, ...timing};
           });
           if (!result.mutationResult) throw new Error('Lifecycle-provided mutation receipt is unavailable. Retry through the Aside daemon.');
           mutationResult = result.mutationResult;
@@ -842,7 +884,7 @@ async function executeGraphQLImpl(
           }
         }
         const notices = missingLocationGeoNotices(written.values());
-        results.push({operation: field, error, changes: mutationResult.changes, ...(notices.length ? {notices} : {})});
+        recordReceipt(info, error, mutationResult.changes, notices);
         const payload: Record<string, unknown> = {error};
         payload[kind] = !updatedView ? null : kind === 'instance' ? snapshotInstance() : updatedView.records[kind].get(ids.id!) ?? null;
         if (kind === 'entry') {
@@ -856,23 +898,27 @@ async function executeGraphQLImpl(
       schema, document, rootValue: roots, variableValues: args.variables, operationName: args.operationName,
       typeResolver: source => source.__typename ?? ({entry: 'Entry', project: 'Project', action: 'Action', artifact: 'Artifact'} as const)[(source as RecordNode).kind],
       fieldResolver: (source: any, input, _context, info) => {
-        const field = info.fieldName;
+        const field = resolverField(info.parentType.name, info.fieldName);
+        if (input.where || (input.input && ['show', 'showUrl', 'previewBulkMarkdownEdit'].includes(field))) {
+          input = prepared.get(info.fieldNodes[0]) ?? normalizeFieldArguments(input, info.parentType.getFields()[info.fieldName].args);
+        }
         if (info.parentType.name === 'SearchHit' && field === 'record') return records().records[source.kind as Kind].get(source.id) ?? null;
         if (info.parentType.name === 'Instance' && ['body', 'settings', 'automations', 'automationLog', 'execution', 'validation', 'calendarSync'].includes(field)) usage?.touch(source.path, source.manifest?.id ?? metadata(source.path).value.manifest.id);
         if ((field === 'links' || field === 'backlinks' || field === 'attachmentLinks')
           && ['Entry', 'Project', 'Action', 'Artifact', 'Attachment'].includes(info.parentType.name)) {
-          const path = nodePaths.get(source) ?? store?.getDataDir();
-          if (!path) throw new GraphQLError('Cannot resolve the link source instance.');
+          const path = nodePath(source);
           const snapshot = scopedRecords(path);
           let cached = referenceGraphs.get(snapshot);
           if (!cached || cached.actions !== snapshot.records.action.size) {
-            const graph = buildReferenceGraph(path, snapshot.records, {attachments: snapshot.attachments, roots: snapshot.referenceRoots, signal: options.signal});
+            const graph = buildReferenceGraph(path, snapshot.records, {attachments: snapshot.attachments, roots: snapshot.referenceRoots,
+              localAuthority: options.localResourceAuthority ? options.localResourceAuthority(path) : snapshot.localResourceAuthority,
+              resolveOccurrence: id => snapshot.action(id), signal: options.signal});
             cached = {actions: snapshot.records.action.size, graph};
             referenceGraphs.set(snapshot, cached);
             referenceIssues.push(...graph.issues);
           }
           const page = cached.graph.page(source.handle ?? '', field, input.offset ?? 0, input.limit ?? 20);
-          for (const node of page.nodes) nodePaths.set(node as RecordNode, path);
+          if (field === 'attachmentLinks') for (const node of page.nodes) nodePaths.set(node, path);
           return page;
         }
         if (info.parentType.name === 'Instance' && ['body', 'settings'].includes(field)) {
@@ -911,19 +957,32 @@ async function executeGraphQLImpl(
         if (info.parentType.name === 'ValidationCheck' && field === 'details') return source.details ?? [];
         if (source?.kind && source?.record) {
           const node = source as RecordNode;
-          const path = nodePaths.get(node) ?? store!.getDataDir();
+          const path = nodePath(node);
           const nodeView = scopedRecords(path);
           if (field === 'created' && node.projected) return null;
+          if (field === 'region' || field === 'regions') {
+            const index = nodeView.regions(node);
+            const expose = (region: MarkdownRegion) => ({...region, handle: `${node.handle}/region/${encodeURIComponent(region.id)}`});
+            if (field === 'regions') return Array.from(index.values(), expose);
+            const region = index.get(input.id);
+            return region ? expose(region) : null;
+          }
           if (field === 'relatedProjects') {
             const relations = new Map(nodeView.relatedProjectRelations(node).map(link => [link.project.id, link]));
-            const filtered = input.direction == null ? input : {...input, where: {and: [input.where ?? {},
-              {ids: [...relations.values()].filter(link => input.direction.includes(link.direction)).map(link => link.project.id)}]}};
-            return nodeView.list('project', filtered, node, field, needsRecordNodes(info), projectionPath(info)).then(page =>
+            return nodeView.list('project', input, node, field, needsRecordNodes(info), projectionPath(info)).then(page =>
               ({...page, nodes: page.nodes.map(project => relations.get(project.id)!)}));
           }
           if (['entries', 'projects', 'actions', 'artifacts'].includes(field)) {
             const target = field === 'entries' ? 'entry' : field.slice(0, -1) as Kind;
-            return nodeView.list(target, input, node, field, needsRecordNodes(info), projectionPath(info));
+            const page = nodeView.list(target, input, node, field, needsRecordNodes(info), projectionPath(info));
+            if (node.kind === 'entry' && (target === 'project' || target === 'action')
+              || target === 'entry' && (node.kind === 'project' || node.kind === 'action')) {
+              return page.then(result => ({...result, nodes: result.nodes.map(related => ({
+                [target]: related,
+                relationships: node.kind === 'entry' ? nodeView.entryRelationships(node, related) : nodeView.entryRelationships(related, node),
+              }))}));
+            }
+            return page;
           }
           if (node.kind === 'action' && field === 'delegationLog') return delegationView(path).log(node.id, node.record, input);
           if (node.kind === 'action' && field === 'delegation') return delegationView(path).node(node.id, node.record, node.filePath ?? undefined);
@@ -935,11 +994,11 @@ async function executeGraphQLImpl(
             const filename = artifactContentFilename(node.record);
             if (filename === undefined) return null;
             const content = {__typename: 'Attachment', ...attachmentFiles(nodeView.attachments.get(node.id), node.id, [filename])[0]};
-            nodePaths.set(content as unknown as RecordNode, path);
+            nodePaths.set(content, path);
             return content;
           }
           if (field === 'attachments') return attachmentFiles(nodeView.attachments.get(node.id), node.id, node.record.frontMatter.attachments ?? []).map(file => {
-            nodePaths.set(file as unknown as RecordNode, path);
+            nodePaths.set(file, path);
             return file;
           });
           const metadata = node.record.meta ?? node.record.frontMatter;
@@ -974,7 +1033,7 @@ async function executeGraphQLImpl(
     // These results have errors and no data property, unlike execution errors.
     if (result.errors?.length && !('data' in result)) usage?.validationFailed();
     if (result.errors?.some(error => error.originalError instanceof InstancePathError)) options.onInstancePathError?.();
-    const response = { ...result, errors: result.errors?.map(error => ({ ...error.toJSON(), message: errorGuidance(error.message) })), extensions: extension() };
+    const response = { ...result, errors: result.errors?.map(error => ({ ...error.toJSON(), message: errorGuidance(error.message) })), extensions: extension(!!result.errors?.length) };
     return response;
   } catch (error) {
     // Started mutation effects may be awaiting an external service when the
@@ -987,7 +1046,7 @@ async function executeGraphQLImpl(
     // A budget failure returns a bounded error, never a partial query result.
     // Completed mutation effects remain authoritative and must not be discarded.
     const detail = !budget.signal.aborted && error instanceof GraphQLError ? error.toJSON() : {};
-    return { errors: [{ ...detail, message }], extensions: budget.signal.aborted
-      ? { diagnostics: [], complete: false, mutations: results, defaultProjectionRanges: [] } : extension() };
+    const errors = [{...detail, message}];
+    return budget.signal.aborted ? failedGraphQLResult(errors, results) : {errors, extensions: extension(true)};
   }
 }

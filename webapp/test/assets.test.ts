@@ -37,7 +37,7 @@ describe('resolveRelativePath', () => {
 describe('extractAssetLinks', () => {
   it('collects relative markdown links with their titles', () => {
     const md = 'See [load test results](../../assets/2026-05-02-migration/2026-05-22-results.md) '
-      + 'and [the site](https://example.com) plus #project/2026-05-02-migration.';
+      + 'and [the site](https://example.com) plus aside:/project/2026-05-02-migration.';
     expect(extractAssetLinks(md, WEEK)).toEqual([
       { path: 'assets/2026-05-02-migration/2026-05-22-results.md', title: 'load test results' },
     ]);

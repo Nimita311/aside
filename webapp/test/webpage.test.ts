@@ -39,7 +39,7 @@ describe('webpage previews', () => {
       expect(root.querySelector('.entity-title, .asset-path, .entity-related')).toBeNull();
       const details = readerDetails(root)!;
       expect(details.querySelector('.entity-title')?.textContent).toBe(filename ?? 'Dashboard');
-      expect(details.querySelector('.asset-path')?.textContent).toBe(`#artifact/${id}${filename ? '/index.html' : ''}`);
+      expect(details.querySelector('.asset-path')?.textContent).toBe(`aside:/artifact/${id}${filename ? '/index.html' : ''}`);
       expect(details.querySelector('iframe')).toBeNull();
       expect(webpageSources(root)).toEqual([{ path: `artifacts/2026/${id}/index.html`, artifactId: id }]);
     }
@@ -106,7 +106,7 @@ describe('webpage previews', () => {
   });
 
   it('resolves relative pages and artifact attachments against the containing instance', () => {
-    const root = entry(`<iframe src="../../assets/my%20page.html"></iframe>\n\n<iframe src="#artifact/${id}/index.html"></iframe>`);
+    const root = entry(`<iframe src="../../assets/my%20page.html"></iframe>\n\n<iframe src="aside:/artifact/${id}/index.html"></iframe>`);
     expect([...root.querySelectorAll('iframe')].map(frame => frame.getAttribute('src'))).toEqual([
       'http://localhost/files/assets/my%20page.html', `http://localhost/files/artifacts/${id}/index.html`,
     ]);
@@ -128,13 +128,13 @@ describe('webpage previews', () => {
   });
 
   it('tracks only renderer-owned local frames for refresh', () => {
-    const root = entry(`<iframe src="#artifact/${id}/index.html"></iframe>\n\n<iframe src="https://example.com/page"></iframe>`);
+    const root = entry(`<iframe src="aside:/artifact/${id}/index.html"></iframe>\n\n<iframe src="https://example.com/page"></iframe>`);
     expect(webpageSources(root)).toEqual([
       { path: `artifacts/2026/${id}/index.html`, artifactId: id },
       { path: undefined, artifactId: undefined },
     ]);
     const forged = document.createElement('iframe');
-    forged.className = 'asset-webpage'; forged.dataset.artifactHandle = `#artifact/${id}/other.html`;
+    forged.className = 'asset-webpage'; forged.dataset.artifactHandle = `aside:/artifact/${id}/other.html`;
     root.append(forged);
     expect(webpageSources(root)).toHaveLength(2);
   });

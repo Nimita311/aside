@@ -12,14 +12,14 @@ const batch = `query Batch($ids: [ID!]!, $limit: Int!, $offset: Int!) {
 }`;
 const all = `query Index${args} { actions(${page}) { nodes { id description } ${next} } }`;
 const history = `query History($id: ID!, $limit: Int!, $offset: Int!) {
-  project(id: $id) { entries(${page}) { nodes { id content } ${next} } }
+  project(id: $id) { entries(${page}) { nodes { entry { id content } } ${next} } }
 }`;
 const regex = 'Progress [0-9]*0\\.';
 const recent = `query Recent${args} {
   entries(where: {createdFrom: "${SINCE}", search: ${JSON.stringify(regex)}}, ${page}) { nodes { id content } ${next} }
 }`;
 const joined = `query Joined${args} {
-  entries(where: {actions: {some: {projects: {some: {status: OPEN}}}}}, ${page}) { nodes { id } ${next} }
+  entries(where: {actions: {relationship: TAGGED, some: {projects: {some: {status: OPEN}}}}}, ${page}) { nodes { id } ${next} }
 }`;
 const related = `query Related${args} {
   projects(where: {relatedProjects: {some: {status: OPEN}}}, ${page}) { nodes { id name } ${next} }
@@ -59,7 +59,7 @@ export const EXTENDED_CASES: CanonicalCase[] = [
   },
   {
     id: 'project-entry-history', question: 'Read all tagged and inline-linked entries of one project, paginating its nested collection.', document: history,
-    async graphql(ctx, f) { return sort(await ctx.graphAll(history, 'project', { id: f.focus }, d => d.project.entries)); },
+    async graphql(ctx, f) { return sort((await ctx.graphAll(history, 'project', { id: f.focus }, d => d.project.entries)).map(row => row.entry)); },
     expected(f) { const ids = f.projectEntries.get(f.focus)!; return sort(f.entries.filter(e => ids.has(e.id)).map(e => ({ id: e.id, content: e.content }))); },
   },
   {

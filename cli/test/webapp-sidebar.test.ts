@@ -12,10 +12,10 @@ import {executeGraphQLWithOwner as executeGraphQL} from './graphql-owner-fixture
 
 const sidebar: WebappSidebarSection[] = [
   { title: 'Focus', items: [
-    { timeline: '#artifact/2026-10-12-decisions/focus.json', label: 'Recent decisions' },
-    { timeline: '#project/2026-10-12-launch' },
+    { timeline: 'aside:/artifact/2026-10-12-decisions/focus.json', label: 'Recent decisions' },
+    { timeline: 'aside:/project/2026-10-12-launch' },
   ] },
-  { items: [{ entity: '#action/2026-10-12-review' },
+  { items: [{ entity: 'aside:/action/2026-10-12-review' },
     { entity: 'aside://sidebar-settings/project/2026-10-12-launch/detail?search=calmer', label: 'Project overview' }] },
 ];
 let directory: string | undefined, store: Store | undefined;
@@ -38,7 +38,7 @@ describe('instance-owned sidebar declarations', () => {
   });
 
   it('rejects a whole malformed declaration while reporting its validation issue', () => {
-    const declaration = [...sidebar, { items: [{ timeline: 'entries', entity: '#project/example' }] }];
+    const declaration = [...sidebar, { items: [{ timeline: 'entries', entity: 'aside:/project/example' }] }];
     const manifest = parseManifest(`---\nid: sidebar-settings\nconfig:\n  recurrenceLookaheadDays: 12\n  webapp:\n    sidebar: ${JSON.stringify(declaration)}\n---\n`);
     expect(manifest.value.config).toBeUndefined();
     expect(manifest.issues).toContainEqual(expect.objectContaining({ code: 'invalid_webapp_sidebar', field: 'config.webapp.sidebar' }));
@@ -81,9 +81,9 @@ describe('instance-owned sidebar declarations', () => {
 
   it.each([
     null, {}, [{ items: 'not-an-array' }], [{ items: [{}] }],
-    [{ items: [{ timeline: 'entries', entity: '#project/example' }] }],
+    [{ items: [{ timeline: 'entries', entity: 'aside:/project/example' }] }],
     [{ title: ' ', items: [] }], [{ items: [{ timeline: ' ' }] }],
-    [{ items: [{ entity: '#project/example', label: null }] }],
+    [{ items: [{ entity: 'aside:/project/example', label: null }] }],
     [{ items: [{ timeline: 'entries', id: 'not-supported' }] }],
   ])('validates all sidebar edits before changing any instance field: %j', invalid => {
     const file = fixture(); const before = readFileSync(file, 'utf8');

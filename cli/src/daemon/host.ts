@@ -1,11 +1,18 @@
 import { handleUpdateOccurrence } from '../mcp/tools/recurrence.js';
 import { handleUpdateInstance } from '../mcp/tools/instance.js';
+import { timelineResult } from '../automation/timeline.js';
+import { saveAutomationResult } from './automation-result.js';
 import { AutomationController } from '../automation/controller.js';
 import type { AutomationSource } from '../automation/scheduler.js';
 import { delegationSource } from '../automation/delegation.js';
 import type { DelegationRequest, PreparedDelegation } from '../automation/delegation-protocol.js';
 import type { RunRecord } from '../automation/storage.js';
 import { assertDelegation } from '../core/delegation.js';
+import { artifactAttachmentRelativePath, artifactContentFilename } from '../core/artifact-reference.js';
+import { validateDefinition } from '../core/automation.js';
+import { parseResourceUrl, type ResourceTarget } from '../core/resource-url.js';
+import { errorMessage } from '../core/error.js';
+import type { ResourceInspection } from '../core/resource-inspection.js';
 import { projectionId, resolveProjection } from '../core/recurrence.js';
 import { scheduleInstant } from '../core/scheduling.js';
 import { automationRuntimeSnapshot, readAutomationLog, type AutomationLogStream } from '../graphql/automation-runtime.js';
@@ -32,9 +39,9 @@ import { GraphQLUsageLog } from '../graphql/usage.js';
 import type { InstanceSession } from '../mcp/instance-session.js';
 import { handleCapture } from '../mcp/tools/capture.js';
 import { handleUpdateAction, handleUpdateProject, handleUpdateEntry } from '../mcp/tools/update.js';
-import { buildShowRoute, finishShow, type ShowArgs } from '../mcp/tools/show.js';
+import { buildResourceShowRoute, buildShowRoute, finishShow, type ShowArgs } from '../mcp/tools/show.js';
 import { startWeb, resolveAppDir, openBrowser } from '../web/locate.js';
-import {cataloguedInstances, instanceFamilyKey, instanceIdError, observedInstance, type AvailableInstance} from '../core/catalogue.js';
+import {cataloguedInstances, instanceFamilyKey, instanceIdError, observedInstance, resolveInstanceAddress, type AvailableInstance} from '../core/catalogue.js';
 import { instanceCardSummary } from '../web/summary.js';
 import type { WebBackend } from '../web/server.js';
 import type { AsideWebServer } from '../web/server.js';
@@ -248,7 +255,22 @@ export class InstanceHost {
   private automationStorage?: string;
   configureAutomation(storage: string): void {
     this.automationStorage = storage;
-    this.automation = new AutomationController(storage, {prepare: request => this.prepareDelegation(request), complete: (source, run) => this.completeDelegation(source, run)});
+    this.automation = new AutomationController(storage, {
+      prepare: request => this.prepareDelegation(request),
+      complete: (source, run) => this.completeDelegation(source, run),
+    }, (instance, run, directory) => {
+      const result = timelineResult(run, directory);
+      if (!result) return;
+      const loaded = this.instances.get(run.root);
+      if (!loaded) throw new Error('Automation instance is no longer loaded.');
+      // The process itself may have changed the manifest, destination projects
+      // or weekly file just before exiting, ahead of watcher reconciliation.
+      this.sources.refresh(loaded.store);
+      return this.sources.mutation(loaded.store, () => {
+        if (loaded.store.getManifest().id !== instance) throw new Error('Automation instance identity changed during the run.');
+        return saveAutomationResult(loaded.store, result);
+      }).value;
+    });
     this.sources.reconcileFeature('automation');
   }
   automationStatus() { return this.automation?.inspect() ?? Promise.resolve({ jobs: [], runs: [] }); }
@@ -374,6 +396,8 @@ export class InstanceHost {
     load: path => { this.load(path); },
     data: (path, refresh) => this.data(path, refresh),
     query: (path, args, signal) => this.webQuery(path, args, signal),
+    inspectResource: (path, target) => this.inspectResource(path, target),
+    attachmentPath: (path, id, filename) => this.attachmentPath(path, id, filename),
     updateSidebar: async (path, sidebar, expectedSidebar) => { this.updateSidebar(path, sidebar, expectedSidebar); },
     years: path => this.years(path), subscribe: (path, changed) => this.subscribe(path, changed),
   };
@@ -403,6 +427,69 @@ export class InstanceHost {
       semanticAvailability: semanticSearchAvailability, signal, maxFields: 10_000, maxResponseBytes: WEB_QUERY_MAX_RESPONSE_BYTES,
       maxSerializedResponseBytes: WEB_QUERY_MAX_RESPONSE_BYTES,
     });
+  }
+
+  async inspectResource(path: string, target: ResourceTarget): Promise<ResourceInspection | null> {
+    const loaded = this.load(path);
+    const store = loaded.store;
+    if (target.kind === 'occurrence') {
+      const id = projectionId({ template: target.templateId, original: target.original });
+      const saved = [...store.getActions()].find(([, action]) => {
+        const occurrence = action.frontMatter.occurrence;
+        return occurrence?.template === target.templateId && occurrence.original === target.original;
+      });
+      if (saved) return { kind: 'occurrence', actionId: saved[0] };
+      return resolveProjection(store.getActions(), id) ? { kind: 'occurrence', actionId: id } : null;
+    }
+    if (target.kind === 'automation-run') {
+      const run = (await this.automationRuntime(path)).runs.find(candidate => candidate.id === target.id);
+      if (!run) return null;
+      const { id, name, status, started, finished, error, completionError } = run;
+      return { kind: 'automation-run', id, name, status, started, finished, error, completionError };
+    }
+    if (target.kind !== 'automation' && target.kind !== 'delegation') return null;
+
+    let actionId: string | undefined;
+    let job: unknown;
+    if (target.kind === 'delegation') {
+      actionId = target.actionId;
+      if (target.original === undefined) job = store.getAction(actionId)?.frontMatter.delegation;
+      else {
+        try {
+          const occurrence = this.delegationAction(loaded, projectionId({ template: target.actionId, original: target.original }));
+          actionId = occurrence.id;
+          job = occurrence.action.frontMatter.delegation;
+        } catch { return null; }
+      }
+    } else {
+      const declared = target.projectId === undefined ? store.getManifest().automations : store.getProject(target.projectId)?.frontMatter.automations;
+      if (declared && Object.hasOwn(declared, target.name)) job = declared[target.name];
+    }
+    if (job === undefined) return null;
+    const name = target.kind === 'delegation' ? 'delegation' : target.name;
+    const base = { kind: target.kind, name };
+    try {
+      const definition = target.kind === 'delegation' ? assertDelegation(job) : validateDefinition(job);
+      const run = definition.run;
+      const runtime = await this.automationRuntime(path);
+      const status = runtime.jobs.find(observed => observed.name === name && (target.kind === 'delegation'
+        ? observed.scope === 'action' && observed.actionId === actionId
+        : target.projectId === undefined ? observed.scope === 'instance' : observed.scope === 'project' && observed.projectId === target.projectId));
+      return { ...base, ...('schedule' in definition ? { schedule: definition.schedule, enabled: definition.enabled ?? true } : {}),
+        definition: 'model' in run ? { model: run.model } : { script: run.script },
+        next: status?.next ?? null, running: status?.running ?? null, diagnostic: status?.error ?? runtime.warning };
+    } catch (error) {
+      return { ...base, diagnostic: errorMessage(error) };
+    }
+  }
+
+  attachmentPath(path: string, id: string, filename?: string): string | null {
+    const store = this.load(path).store;
+    const artifact = store.getArtifact(id);
+    if (!artifact) return null;
+    const name = filename ?? artifactContentFilename(artifact);
+    if (!name || !store.getAttachmentFiles(id).some(file => file.filename === name && file.path)) return null;
+    return artifactAttachmentRelativePath(id, name);
   }
 
   summary(path: string) {
@@ -601,6 +688,10 @@ export class InstanceHost {
       const manifest = this.catalogueRecords.get(observation.path)!.value.manifest, topology = this.topologies.get(observation.path);
       return observedInstance(observation.path, manifest, topology?.worktree, this.calendarWarning(observation.path));
     }));
+    for (const { path, store } of this.instances.values()) {
+      const target = resolveInstanceAddress(this.catalogue, store.getManifest().id);
+      store.setQualifiedResourceScope(target?.path === path && !target.error && !this.identityIssue(path));
+    }
     const observedPaths = new Set(observations.map(observation => observation.path));
     for (const path of this.catalogueRecords.keys()) if (!observedPaths.has(path)) {
       this.catalogueRecords.delete(path); this.topologies.delete(path);
@@ -661,6 +752,12 @@ export class InstanceHost {
     if (!record) throw new Error(`Lifecycle-provided instance metadata is unavailable for ${JSON.stringify(key)}.`);
     return record;
   }
+  private backlinkAuthority(store: Store, workspace: readonly string[] = []): string | null {
+    const id = store.getLocalResourceAuthority();
+    const paths = [...new Set([...this.knownPaths(), ...this.loadedPaths(), ...workspace, store.getDataDir()])];
+    return id && resolveInstanceAddress(this.availableInstances(paths), id)?.path === store.getDataDir() ? id : null;
+  }
+
   private executionContext = (path: string) => {
     const key = this.key(path);
     return this.instances.get(key)?.store.getExecutionContext() ?? this.observedExecutionContexts.get(key);
@@ -714,6 +811,15 @@ export class InstanceHost {
   // A GraphQL MCP request includes session selection explicitly. Store access
   // is lazy so discovery, introspection, and instance creation need no default.
   graphql(session: InstanceSession, mode: 'query' | 'mutation', args: GraphQLArgs, signal?: AbortSignal, use: UseInstance = path => path, onInstancePathError?: () => void, navigationOrigin?: string) {
+    let scopeObserved = false;
+    const authority = (store: Store) => {
+      const workspace = session.registry.all();
+      if (!scopeObserved) {
+        this.observeInstances(workspace.filter(path => !this.passiveRecords.has(this.key(path))));
+        scopeObserved = true;
+      }
+      return this.backlinkAuthority(store, workspace);
+    };
     let backlinkSource: Store | undefined;
     const backlinkSnapshot = () => {
       if (!backlinkSource) {
@@ -725,24 +831,30 @@ export class InstanceHost {
     };
     return executeGraphQL(() => this.load(use(session.requireInstance())).store, mode, args, {
       resolveStore: this.resolveStore, loadedInstance: this.loadedInstance, executionContext: this.executionContext,
+      localResourceAuthority: path => {
+        const loaded = this.instances.get(this.key(path));
+        return loaded ? authority(loaded.store) ?? undefined : undefined;
+      },
       observeInstance: path => {this.observeInstances([path]); return this.availableInstances([path]).length > 0;},
       usageLog: this.usageLog, onInstancePathError,
       instances: session, matcher: this.searches, semanticSearch: this.searchSemantic, semanticAvailability: semanticSearchAvailability, signal,
       semanticReconcile: this.reconcileSemantic, onMutation: this.instanceMutations,
       geocodeAddress,
-      mutate: prepare => this.mutate(this.load(session.requireInstance()), prepare),
+      mutate: prepare => this.mutate(this.load(session.requireInstance()), prepare, undefined, authority),
       previewBulkMarkdownEdit: (input, options) => this.previewBulkMarkdownEdit(input, options),
       bulkMarkdownEditPreview: planId => this.bulkMarkdown.inspect(planId),
       applyBulkMarkdownEdit: (planId, options) => this.applyBulkMarkdownEdit(planId, use, options),
       managedBacklinks: async (target, includeAttachments, options) => {
         options.check();
-        return collectManagedBacklinks(backlinkSnapshot(), target, {...options, includeAttachments});
+        const snapshot = backlinkSnapshot();
+        return collectManagedBacklinks(snapshot, target, {...options, includeAttachments, localAuthority: authority(snapshot)});
       },
       recordDeletionCheck: async (kind, id, options) => {
         options.check();
-        return collectDeletionBacklinks(backlinkSnapshot(), kind, id, options);
+        const snapshot = backlinkSnapshot();
+        return collectDeletionBacklinks(snapshot, kind, id, {...options, localAuthority: authority(snapshot)});
       },
-      deleteRecord: (kind, id, options) => this.deleteRecord(session.requireInstance(), use, kind, id, options),
+      deleteRecord: (kind, id, options) => this.deleteRecord(session.requireInstance(), use, kind, id, options, authority),
       systemDaemon: this.systemDaemon,
       systemInstallation: options => collectSystemInstallation({...options, cwd: session.workingDirectory}),
       calendarStatus: () => collectCalendarStatus(this.cal),
@@ -775,7 +887,8 @@ export class InstanceHost {
     finally {store.close();}
   }
 
-  private async deleteRecord(path: string, use: UseInstance, kind: SourceRecordKind, id: string, options: BacklinkRequestOptions): Promise<DeleteRecordResult> {
+  private async deleteRecord(path: string, use: UseInstance, kind: SourceRecordKind, id: string, options: BacklinkRequestOptions,
+    authority: (store: Store) => string | null): Promise<DeleteRecordResult> {
     options.check();
     const loadOptions = {reconcile: false};
     const {store} = this.load(use(path, loadOptions), loadOptions);
@@ -786,7 +899,7 @@ export class InstanceHost {
         // The guard and persistence share one synchronous owner operation. It
         // sees external edits even when the watcher has yet to publish them.
         store.refreshDeletionSnapshot();
-        check = collectDeletionBacklinks(store, kind, id, options);
+        check = collectDeletionBacklinks(store, kind, id, {...options, localAuthority: authority(store)});
         if (!check.blocker && store.getManifest().id !== instanceId) {
           check = {...check, blocker: 'The selected instance identity changed. Confirm the instance before retrying deletion.'};
         }
@@ -838,7 +951,8 @@ export class InstanceHost {
     }
   }
 
-  private mutate(loaded: Loaded, operation: string | (() => MutationPlan), args?: any): MutationOutcome & {mutationResult: MutationResult} {
+  private mutate(loaded: Loaded, operation: string | (() => MutationPlan), args?: any,
+    authority?: (store: Store) => string | null): MutationOutcome & {mutationResult: MutationResult} {
     let previousId = loaded.store.getManifest().id;
     let plan: MutationPlan;
     let identityRefreshAttempted = false;
@@ -850,7 +964,8 @@ export class InstanceHost {
     };
     try {
       const {value, result, readbackError} = this.sources.mutation(loaded.store, () => {
-        const outcome = this.performMutation(loaded, plan.operation, plan.input);
+        const perform = () => this.performMutation(loaded, plan);
+        const outcome = authority ? loaded.store.withQualifiedResourceAuthority(authority(loaded.store), perform) : perform();
         refreshAdoptedIdentity();
         return outcome;
       }, {prepare: () => {
@@ -866,10 +981,11 @@ export class InstanceHost {
     }
   }
 
-  private performMutation(loaded: Loaded, name: string, args: any): MutationOutcome {
+  private performMutation(loaded: Loaded, plan: MutationPlan): MutationOutcome {
     const { store } = loaded;
-    switch (name) {
-      case 'create_artifact': return createArtifact(store, args);
+    const args: any = plan.input;
+    switch (plan.operation) {
+      case 'create_artifact': return createArtifact(store, args, plan.now);
       case 'update_artifact': return { id: args.id, text: handleUpdateArtifact(store, args) };
       case 'update_instance': {
         const before = store.getManifest().config;
@@ -882,11 +998,11 @@ export class InstanceHost {
       }
       case 'update_project': return { id: args.id, ...outcomeWarnings(handleUpdateProject(store, args)) };
       case 'capture': {
-        const result = handleCapture(store, args);
+        const result = handleCapture(store, args, plan.now, plan.entryTime);
         return { ...result, ...outcomeWarnings(undefined, this.createdCalendarWarnings(loaded, result.createdActionIds)) };
       }
       case 'update_entry': {
-        const {warning, ...result} = handleUpdateEntry(store, args);
+        const {warning, ...result} = handleUpdateEntry(store, args, plan.now);
         return { ...result, entryId: args.id, ...outcomeWarnings(warning, this.createdCalendarWarnings(loaded, result.createdActionIds)) };
       }
       case 'update_occurrence': {
@@ -904,7 +1020,7 @@ export class InstanceHost {
         const action = storeAction(store, args.id);
         return {id: args.id, ...outcomeWarnings(warning, action && (action.frontMatter.calendar || args.calendar === null) ? this.calendarWarnings(loaded, [action]) : [])};
       }
-      default: throw new Error(`Unknown operation: ${name}`);
+      default: throw new Error(`Unknown operation: ${plan.operation}`);
     }
   }
 
@@ -955,8 +1071,13 @@ export class InstanceHost {
   }
 
   async show(path: string, args: ShowArgs, appDir?: string): Promise<ShowResult> {
-    const validated = validateToolArgs('show', args);
-    const viewRoute = buildShowRoute(this.load(path).store, validated);
+    const validated: ShowArgs = validateToolArgs('show', args);
+    const store = this.load(path).store;
+    const viewRoute = validated.url ? buildResourceShowRoute(store, validated) : buildShowRoute(store, validated);
+    const target = validated.url && parseResourceUrl(validated.url)?.target;
+    if (target && (target.kind === 'automation' || target.kind === 'delegation' || target.kind === 'automation-run' || target.kind === 'occurrence')) {
+      if (!await this.inspectResource(path, target)) throw new Error('The requested resource is unavailable in this instance.');
+    }
     const server = await this.web(appDir);
     const route = server.routeFor(this.key(path), viewRoute);
     return { route, port: server.port, url: `${server.origin}/${route}`, tab: false };

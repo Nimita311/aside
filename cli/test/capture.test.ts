@@ -198,27 +198,25 @@ describe('handleCapture', () => {
     expect(newIdx).toBeLessThan(oldIdx);
   });
 
-  it('entry references both existing and new entities', () => {
-    const now = new Date(2026, 4, 8, 11, 0);
+  it('saves interleaved project and action tags in supplied order and reports only creations', () => {
     const result = cap(store, {
-      content: 'Working on both projects',
-      projects: ['existing-project', { name: 'New Proj', description: 'desc' }],
-      actions: ['existing-action', { name: 'New Act', description: 'A new action' }],
-    }, now);
+      content: 'Working on several projects',
+      projects: [{name: 'First', description: 'First'}, 'existing-project', {name: 'Last', description: 'Last'}],
+      actions: [{name: 'Start', description: 'Start'}, 'existing-action', {name: 'Finish', description: 'Finish'}],
+    }, new Date(2026, 4, 8, 11, 0));
 
     expect(result).toEqual({
       entryId: '2026-05-08T11:00',
-      createdProjectIds: ['2026-05-08-new-proj'],
-      createdActionIds: ['2026-05-08-new-act'],
+      createdProjectIds: ['2026-05-08-first', '2026-05-08-last'],
+      createdActionIds: ['2026-05-08-start', '2026-05-08-finish'],
     });
-
-    // Check the weekly file contains references to all entities
-    const weekFile = join(tempDir, 'notes', '2026', '2026-05-04.md');
-    const content = readFileSync(weekFile, 'utf-8');
-    expect(content).toContain('existing-project');
-    expect(content).toContain('2026-05-08-new-proj');
-    expect(content).toContain('existing-action');
-    expect(content).toContain('2026-05-08-new-act');
+    const fresh = new Store(tempDir);
+    try {
+      expect(fresh.getEntries().find(entry => entry.meta.created === result.entryId)?.meta).toMatchObject({
+        projects: ['2026-05-08-first', 'existing-project', '2026-05-08-last'],
+        actions: ['2026-05-08-start', 'existing-action', '2026-05-08-finish'],
+      });
+    } finally { fresh.close(); }
   });
 
   it('throws on invalid project reference', () => {

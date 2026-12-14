@@ -30,9 +30,9 @@ describe('one GraphQL action collection', () => {
     store = new Store(dir);
     artifact = createArtifact(store, { name: 'Instructions', description: 'Context', body: 'Follow these instructions.' }).id;
     const created = handleCapture(store, {
-      content: `Define a routine with #artifact/${artifact}.`, description: 'Routine context',
+      content: `Define a routine with aside:/artifact/${artifact}.`, description: 'Routine context',
       projects: [{ name: 'Finance', description: 'Finance' }],
-      actions: [{ name: 'Review finances', description: 'Weekly review', body: `Read #artifact/${artifact}.`,
+      actions: [{ name: 'Review finances', description: 'Weekly review', body: `Read aside:/artifact/${artifact}.`,
         recurrence: [{ dtstart: '2026-10-11', rrule: 'FREQ=DAILY;COUNT=7' }] }],
     });
     template = created.createdActionIds[0]; project = created.createdProjectIds[0]; entry = created.entryId;
@@ -84,7 +84,7 @@ occurrence: {template: ${target}, original: 2026-10-11}
 
   it('exposes domain fields directly with one occurrence metadata object', async () => {
     const { data } = await query(`{
-      entry(id: "${entry}") { created filePath projects { nodes { id } } actions { totalCount } }
+      entry(id: "${entry}") { created filePath projects { nodes { project { id } } } actions { totalCount } }
       project(id: "${project}") { name created ended relatedProjects { nodes { project { id } } } }
       action(id: "${template}") { name created scheduled status recurrence { dtstart rrule timezone } occurrence { projected } }
       artifact(id: "${artifact}") { name created content { ... on MarkdownContent { text } } attachments { filename } }
@@ -93,7 +93,7 @@ occurrence: {template: ${target}, original: 2026-10-11}
       oldPlanning: __type(name: "PlanningAction") { name }
       oldEntryMeta: __type(name: "EntryMeta") { name }
     }`);
-    expect(data.entry).toEqual({ created: entry, filePath: store.getEntryFile(entry), projects: { nodes: [{ id: project }] }, actions: { totalCount: 1 } });
+    expect(data.entry).toEqual({ created: entry, filePath: store.getEntryFile(entry), projects: { nodes: [{ project: { id: project } }] }, actions: { totalCount: 1 } });
     expect(data.project).toMatchObject({ name: 'Finance', ended: null, relatedProjects: {nodes: []} });
     expect(data.action).toMatchObject({ name: 'Review finances', scheduled: null, status: null, occurrence: null,
       recurrence: [{ dtstart: '2026-10-11', rrule: 'FREQ=DAILY;COUNT=7', timezone: null }] });
@@ -106,6 +106,10 @@ occurrence: {template: ${target}, original: 2026-10-11}
     handleCapture(store, { content: 'Distant repeat', description: 'Distant', actions: [{ name: 'Distant repeat', description: 'Distant',
       recurrence: [{ dtstart: '2027-10-20', rrule: 'FREQ=DAILY' }] }] });
     const before = store.getActions().size;
+    const filtered = (await query(`{ actions(where: {occurrence: {templateId: "${template}", projected: true}}) {
+      nodes { createdAt body }
+    } }`)).data.actions;
+    expect(filtered.nodes).toEqual(Array(7).fill({createdAt: null, body: `Read aside:/artifact/${artifact}.`}));
     const rows = await projections();
     expect(rows.totalCount).toBe(7);
     expect(rows.nodes.map((action: any) => action.scheduled)).toEqual([
@@ -281,10 +285,14 @@ occurrence: {template: ${target}, original: 2026-10-11}
       expect(converted.data[field].action).toEqual({ id, status: null, scheduled: null, recurrence: [{ dtstart: '2026-10-11' }] });
     }
     const saved = await tool('mutate', `mutation($template: ID!) {
-      updateOccurrence(input: {template: $template, original: "2026-10-11", status: DONE}) { action { id occurrence { projected } } }
+      updateOccurrence(input: {templateId: $template, original: "2026-10-11", status: DONE}) { action { id occurrence { projected } } }
     }`, { template });
     expect(saved.errors).toBeUndefined();
     const occurrence = saved.data.updateOccurrence.action;
+    const fresh = new Store(dir);
+    try {
+      expect(fresh.getAction(occurrence.id)!.frontMatter.occurrence).toEqual({template, original: '2026-10-11'});
+    } finally { fresh.close(); }
     const rejectedOccurrence = await tool('mutate', `mutation($id: ID!) {
       updateAction(id: $id, input: {status: null, recurrence: {append: {dtstart: "2026-10-11", rrule: "FREQ=DAILY"}}}) { action { id } }
     }`, { id: occurrence.id });
@@ -333,9 +341,9 @@ occurrence: {template: ${target}, original: 2026-10-11}
       .replace('actions: [', 'actions: [missing-action, '));
     sourceOwner = sourceLifecycleFixture(store); sourceOwner.refresh(store);
     const result = await query(`{ entry(id: "${entry}") {
-      projects { nodes { id } } actions { nodes { id } }
+      projects { nodes { project { id } } } actions { nodes { action { id } } }
     } }`);
-    expect(result.data.entry).toEqual({ projects: { nodes: [{ id: project }] }, actions: { nodes: [{ id: template }] } });
+    expect(result.data.entry).toEqual({ projects: { nodes: [{ project: { id: project } }] }, actions: { nodes: [{ action: { id: template } }] } });
     expect(result.extensions.complete).toBe(false);
     expect(result.extensions.diagnostics.map((issue: any) => issue.message)).toEqual(expect.arrayContaining([
       expect.stringContaining('missing-project'), expect.stringContaining('missing-action'),
@@ -381,7 +389,7 @@ occurrence: {template: ${target}, original: 2026-10-11}
     }`);
     expect(data.projects.nodes).toEqual([{ id: project }]);
     expect(data.artifact.actions.totalCount).toBe(7);
-    expect(data.artifact.backlinks.nodes.map((node: any) => node.handle)).toEqual(expect.arrayContaining([`#action/${template}`, `#entry/${entry}`]));
+    expect(data.artifact.backlinks.nodes.map((node: any) => node.handle)).toEqual(expect.arrayContaining([`aside:/action/${template}`, `aside:/entry/${entry}`]));
     expect(data.artifact.backlinks.nodes).toHaveLength(2);
     expect(data.actions.totalCount).toBe(7);
     for (const action of data.actions.nodes) {
@@ -417,7 +425,7 @@ occurrence: {template: ${target}, original: 2026-10-11}
     expect(saved).toMatchObject({ name: 'Specific review', status: 'DONE', occurrence: { template: {id: template}, original: '2026-10-11', projected: false } });
     expect(edited.extensions.mutations).toHaveLength(1);
     expect(edited.extensions.mutations[0].operation).toBe('updateAction');
-    const repeated = await tool('mutate', `mutation($template: ID!) { updateOccurrence(input: {template: $template, original: "2026-10-11", name: "Edited again"}) {
+    const repeated = await tool('mutate', `mutation($template: ID!) { updateOccurrence(input: {templateId: $template, original: "2026-10-11", name: "Edited again"}) {
       action { id occurrence { projected } }
     } }`, { template });
     expect(repeated.data.updateOccurrence.action).toEqual({ id: saved.id, occurrence: { projected: false } });

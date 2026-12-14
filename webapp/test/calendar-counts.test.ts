@@ -32,7 +32,7 @@ describe('calendar activity for native entry timelines', () => {
     const store = nativeStore([
       entry('2026-09-30T23:59', 'A calmer start.', { projects: [project] }),
       entry('2026-10-01T09:00', 'Calmer mornings.', { projects: [project] }),
-      entry('2026-10-01T10:00', `A calmer inline mention: #project/${project}.`),
+      entry('2026-10-01T10:00', `A calmer inline mention: aside:/project/${project}.`),
       entry('2026-10-01T11:00', 'Body has no phrase.', { projects: [project] }),
       entry('2026-10-01T12:00', 'Calmer elsewhere.', { projects: ['other'] }),
       entry('2026-10-02T09:00', 'Calmer, outside active range.', { projects: [project] }),
@@ -49,9 +49,21 @@ describe('calendar activity for native entry timelines', () => {
 
   it('matches action references and entry focus with the same native predicate', async () => {
     const id = '2026-10-04T10:00';
-    const store = nativeStore([entry(id, `Review #action/${action}.`), entry('2026-10-04T11:00', 'Other.')]);
+    const store = nativeStore([entry(id, `Review aside:/action/${action}.`), entry('2026-10-04T11:00', 'Other.')]);
     expect((await counter({ store, filter: { type: 'action', id: action } }).getDayCounts('2026-10-04', '2026-10-04')).get('2026-10-04')).toBe(1);
     expect((await counter({ store, filter: { type: 'entry', id } }).getDayCounts('2026-10-04', '2026-10-04')).get('2026-10-04')).toBe(1);
+  });
+
+  it('counts qualified mentions only when their authority is local to the timeline', async () => {
+    const store = nativeStore([
+      entry('2026-10-04T09:00', `Local aside://work/project/${project}.`),
+      entry('2026-10-04T10:00', `Other aside://other/project/${project}.`),
+    ]);
+    const filter = { type: 'project' as const, id: project };
+    const counts = await counter({ store, filter, localAuthority: 'work' }).getDayCounts('2026-10-04', '2026-10-04');
+    expect(counts.get('2026-10-04')).toBe(1);
+    const unqualified = await counter({ store, filter }).getDayCounts('2026-10-04', '2026-10-04');
+    expect(unqualified.get('2026-10-04')).toBe(0);
   });
 
   it('intersects an inspected clock range with the active timeline selection', async () => {
@@ -104,7 +116,7 @@ describe('calendar activity for native entry timelines', () => {
 const definition: SourceDefinition = {
   query: `query Calendar($project: ID!, $where: EntryWhere, $direction: RecordOrder = CREATED_DESC, $authored: Int = 9) {
     scope: project(id: $project) { result: entries(where: $where, limit: $authored, offset: 7, orderBy: $direction) {
-      hits: nodes { stamp: id } total: totalCount from: offset size: count
+      hits: nodes { entry { stamp: id } } total: totalCount from: offset size: count
     } }
   }`,
   operationName: 'Calendar',
@@ -118,7 +130,7 @@ function entryArguments(request: WebQueryRequest): Record<string, unknown> {
   return args;
 }
 function page(ids: string[], offset = 0, totalCount = ids.length): WebQueryResult {
-  return { data: { scope: { result: { hits: ids.map(stamp => ({ stamp })), from: offset, size: ids.length, total: totalCount } } }, extensions: { complete: true } };
+  return { data: { scope: { result: { hits: ids.map(stamp => ({ entry: { stamp } })), from: offset, size: ids.length, total: totalCount } } }, extensions: { complete: true } };
 }
 const ids = Array.from({ length: 130 }, (_, index) => `2026-10-${index < 65 ? '04' : '03'}T${String(9 + Math.floor(index % 65 / 60)).padStart(2, '0')}:${String(index % 65 % 60).padStart(2, '0')}`).sort().reverse();
 
@@ -127,7 +139,7 @@ describe('calendar activity for authored entry sources', () => {
     const query = vi.fn<NonNullable<CalendarCountsOptions['query']>>(async request => {
       expect(entryArguments(request).where).toEqual({ and: [
         definition.variables!.where,
-        { browse: { project, search: 'review', createdFrom: '2026-10-03', createdTo: '2026-10-04T10:00' } },
+        { browse: { projectId: project, contains: 'review', createdFrom: '2026-10-03', createdTo: '2026-10-04T10:00' } },
         { and: [
           { browse: { createdFrom: '2026-10-04', createdTo: '2026-10-04' } },
           { browse: { createdFrom: '2026-10-04T09:30', createdTo: '2026-10-04T11:00' } },
@@ -149,7 +161,7 @@ describe('calendar activity for authored entry sources', () => {
     const query = vi.fn<NonNullable<CalendarCountsOptions['query']>>(async request => {
       const args = entryArguments(request), offset = args.offset as number;
       expect(args).toEqual({ where: { and: [definition.variables!.where,
-        { browse: { project, search: 'retry + rollback', createdFrom: '2026-10-03T09:00', createdTo: '2026-10-04' } },
+        { browse: { projectId: project, contains: 'retry + rollback', createdFrom: '2026-10-03T09:00', createdTo: '2026-10-04' } },
         { browse: { createdFrom: '2026-09-28', createdTo: '2026-10-04' } },
       ] }, offset, limit: 100, orderBy: 'CREATED_DESC' });
       expect(request.variables?.project).toBe(project);

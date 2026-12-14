@@ -228,7 +228,7 @@ describe('GraphQL execution budgets', () => {
     expectBudgetFailure(result, /cancelled/);
     expect(show).toHaveBeenCalledOnce();
     expect(JSON.parse(serializedAtReturn!).extensions.mutations).toEqual([
-      {operation: 'show', error: null, changes: []},
+      {operation: 'show', responseKey: 'first', error: null, changes: []},
     ]);
     expect(JSON.stringify(result)).toBe(serializedAtReturn);
   });

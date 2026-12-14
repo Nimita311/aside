@@ -11,7 +11,7 @@ import { snapshotFixture } from './snapshot-fixture';
 import { stubBrowserFetch } from './connection-fixture';
 
 const project = '2026-10-04-program', action = '2026-10-04-task';
-const sourceId = '2026-10-04-review', source = `#artifact/${sourceId}/flow.json`;
+const sourceId = '2026-10-04-review', source = `aside:/artifact/${sourceId}/flow.json`;
 const element = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 interface App {
   state: { filter: EntityRef | null; doc: ViewState['doc']; store: RemoteStore };
@@ -40,7 +40,7 @@ afterEach(() => {
 });
 
 async function setup() {
-  authoredProjectBody = `The project body links to #action/${action}.`;
+  authoredProjectBody = `The project body links to aside:/action/${action}.`;
   document.body.innerHTML = readFileSync('index.html', 'utf8').replace(/<link\b[^>]*>|<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
   history.replaceState(null, '', '/work/'); localStorage.setItem('animSpeed', '0');
   vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -60,8 +60,8 @@ async function setup() {
       nodes: [{ id: '2026-10-04T10:00' }], offset: 0, count: 1, totalCount: 1,
     } }, extensions: { complete: true } });
     if (url !== '/-/api/instances/work/data' && url !== '/-/api/instances/work/data?refresh=1') return new Response('', { status: 404 });
-    const data = snapshotFixture('work', `Review #action/${action}.`);
-    data.instance!.manifest.config = { webapp: { sidebar: [{ items: [{ label: 'Project body', entity: `#project/${project}` }] }] } };
+    const data = snapshotFixture('work', `Review aside:/action/${action}.`);
+    data.instance!.manifest.config = { webapp: { sidebar: [{ items: [{ label: 'Project body', entity: `aside:/project/${project}` }] }] } };
     data.weeks[0][1][0].meta.projects = [project];
     data.projects[0][1].body = authoredProjectBody;
     data.actions[0][1].body = 'The action body.';

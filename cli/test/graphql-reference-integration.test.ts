@@ -34,10 +34,10 @@ describe('resolved GraphQL links and project relationships', () => {
       actions: [{name: 'Review', description: 'Review'}],
     }, new Date(2026, 9, 2, 10));
     entry = captured.entryId; [projectA, projectB] = captured.createdProjectIds; [action] = captured.createdActionIds;
-    plan = createArtifact(store, {name: 'Plan', description: 'Plan', body: `#entry/${entry}\n#action/${action}`}, new Date(2026, 9, 2, 11)).id;
-    const file = join(root, 'notes v2.md'); writeFileSync(file, `#project/${projectB}`);
+    plan = createArtifact(store, {name: 'Plan', description: 'Plan', body: `aside:/entry/${entry}\naside:/action/${action}`}, new Date(2026, 9, 2, 11)).id;
+    const file = join(root, 'notes v2.md'); writeFileSync(file, `aside:/project/${projectB}`);
     guide = createArtifact(store, {name: 'Guide', description: 'Guide', files: [{source: file}]}, new Date(2026, 9, 2, 12)).id;
-    handleUpdateEntry(store, {id: entry, content: `#project/${projectA}\n#action/${action}\n#artifact/${plan}\n[Guide](${artifactHandle(guide, 'notes v2.md')})\n#project/${projectA}`});
+    handleUpdateEntry(store, {id: entry, content: `aside:/project/${projectA}\naside:/action/${action}\naside:/artifact/${plan}\n[Guide](${artifactHandle(guide, 'notes v2.md')})\naside:/project/${projectA}`});
   });
   afterEach(() => { access.reset(); store.close(); rmSync(root, {recursive: true, force: true}); });
 
@@ -51,8 +51,8 @@ describe('resolved GraphQL links and project relationships', () => {
     expect(value.projects.totalCount).toBe(2);
     expect(value.links).toMatchObject({offset: 1, count: 2, totalCount: 3});
     expect(value.links.nodes.map((node: any) => node.__typename)).toEqual(['Artifact', 'Project']);
-    expect(value.links.nodes[0]).toMatchObject({id: plan, handle: `#artifact/${plan}`});
-    expect(value.links.nodes[1]).toMatchObject({id: projectA, handle: `#project/${projectA}`});
+    expect(value.links.nodes[0]).toMatchObject({id: plan, handle: `aside:/artifact/${plan}`});
+    expect(value.links.nodes[1]).toMatchObject({id: projectA, handle: `aside:/project/${projectA}`});
     expect(value.attachmentLinks).toEqual({offset: 0, count: 1, totalCount: 1, nodes: [{__typename: 'Attachment', filename: 'notes v2.md', handle: artifactHandle(guide, 'notes v2.md'), filePath: join(root, `artifacts/2026/${guide}/notes v2.md`)}]});
     expect(result.extensions!.complete).toBe(true);
   });
@@ -65,12 +65,12 @@ describe('resolved GraphQL links and project relationships', () => {
       artifact(id: "${plan}") { links { nodes { ${linkFields} } } backlinks { nodes { ${linkFields} } } }
     }`);
     const data = result.data as any;
-    expect(data.entry.backlinks.nodes.map(handle)).toEqual([`#artifact/${plan}`]);
+    expect(data.entry.backlinks.nodes.map(handle)).toEqual([`aside:/artifact/${plan}`]);
     expect(data.project.links.totalCount).toBe(0);
-    expect(data.project.backlinks.nodes.map(handle)).toEqual([`#entry/${entry}`]);
-    expect(data.action.backlinks.nodes.map(handle)).toEqual([`#artifact/${plan}`, `#entry/${entry}`]);
-    expect(data.artifact.links.nodes.map(handle)).toEqual([`#action/${action}`, `#entry/${entry}`]);
-    expect(data.artifact.backlinks.nodes.map(handle)).toEqual([`#entry/${entry}`]);
+    expect(data.project.backlinks.nodes.map(handle)).toEqual([`aside:/entry/${entry}`]);
+    expect(data.action.backlinks.nodes.map(handle)).toEqual([`aside:/artifact/${plan}`, `aside:/entry/${entry}`]);
+    expect(data.artifact.links.nodes.map(handle)).toEqual([`aside:/action/${action}`, `aside:/entry/${entry}`]);
+    expect(data.artifact.backlinks.nodes.map(handle)).toEqual([`aside:/entry/${entry}`]);
   });
 
   it('keeps attachment target backlinks separate and never treats file content as a source', async () => {
@@ -88,7 +88,7 @@ describe('resolved GraphQL links and project relationships', () => {
     }`);
     const data = result.data as any;
     expect(data.artifact.links.nodes).toEqual([]);
-    expect(data.artifact.content.backlinks.nodes.map(handle)).toEqual([`#entry/${entry}`]);
+    expect(data.artifact.content.backlinks.nodes.map(handle)).toEqual([`aside:/entry/${entry}`]);
     expect(data.artifact.attachments[0].backlinks).toEqual(data.artifact.content.backlinks);
     expect(data.artifact.backlinks.nodes).toEqual([]);
     expect(data.artifact.entries.nodes).toEqual([{id: entry}]);
@@ -122,7 +122,7 @@ describe('resolved GraphQL links and project relationships', () => {
   it('omits missing targets before count and exposes source-file diagnostics and validation', async () => {
     const file = store.getProjectFile(projectA)!;
     const project = store.getProject(projectA)!;
-    store.saveProject(projectA, {...project.frontMatter, related_projects: [{project: '2026-10-02-missing', description: 'Missing'}]}, '#action/2026-10-02-missing\n#action/2026-10-02-missing', file);
+    store.saveProject(projectA, {...project.frontMatter, related_projects: [{project: '2026-10-02-missing', description: 'Missing'}]}, 'aside:/action/2026-10-02-missing\naside:/action/2026-10-02-missing', file);
     const result = await query(`{
       project(id: "${projectA}") { links { nodes { ${linkFields} } count totalCount } relatedProjects { count totalCount nodes { project { id } } } }
       activeInstance { validation { checks { name passed details } } }
@@ -131,15 +131,15 @@ describe('resolved GraphQL links and project relationships', () => {
     expect(data.project.links).toEqual({nodes: [], count: 0, totalCount: 0});
     expect(data.project.relatedProjects).toEqual({nodes: [], count: 0, totalCount: 0});
     expect(result.extensions!.complete).toBe(false);
-    expect(result.extensions!.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({file, message: expect.stringContaining('#action/2026-10-02-missing')})]));
+    expect(result.extensions!.diagnostics).toEqual(expect.arrayContaining([expect.objectContaining({file, message: expect.stringContaining('aside:/action/2026-10-02-missing')})]));
     const checks = data.activeInstance.validation.checks;
     expect(checks.find((check: any) => check.name === 'Inline mentions reference existing entities')).toMatchObject({passed: false, details: [expect.stringContaining(`projects/2026/${projectA}.md`)]});
     expect(checks.find((check: any) => check.name === 'Related projects reference existing projects').details).toContain(`projects/2026/${projectA}.md: related project '2026-10-02-missing' not found`);
   });
 
   it('omits unavailable file targets from contextual artifact collections', async () => {
-    handleUpdateEntry(store, {id: entry, content: `#artifact/${guide}/missing.md`});
-    handleUpdateProject(store, {id: projectA, body: `#artifact/${guide}/missing.md`});
+    handleUpdateEntry(store, {id: entry, content: `aside:/artifact/${guide}/missing.md`});
+    handleUpdateProject(store, {id: projectA, body: `aside:/artifact/${guide}/missing.md`});
     const result = await query(`{
       entry(id: "${entry}") { artifacts { totalCount } attachmentLinks { totalCount } }
       project(id: "${projectA}") { artifacts { totalCount } attachmentLinks { totalCount } }
@@ -225,7 +225,7 @@ describe('resolved GraphQL links and project relationships', () => {
     store.saveArtifact(plan, record.frontMatter, `[Project](../../projects/2026/${projectA}.md)\n[Action](${store.getActionFile(action)})\n[Outside](/outside/actions/2026/${action}.md)`, store.getArtifactFile(plan)!);
     const before = readFileSync(store.getArtifactFile(plan)!, 'utf8');
     const result = await query(`{ artifact(id: "${plan}") { links { count totalCount nodes { ${linkFields} } } } }`);
-    expect((result.data!.artifact as any).links.nodes.map(handle)).toEqual([`#action/${action}`, `#project/${projectA}`]);
+    expect((result.data!.artifact as any).links.nodes.map(handle)).toEqual([`aside:/action/${action}`, `aside:/project/${projectA}`]);
     expect(result.extensions!.complete).toBe(true);
     expect(readFileSync(store.getArtifactFile(plan)!, 'utf8')).toBe(before);
   });

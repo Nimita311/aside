@@ -58,7 +58,7 @@ export interface CaptureResult {
 }
 
 // The outcome of resolving a link list that mixes existing IDs with new-entity
-// objects: the full link sets (existing + created) plus the created subset, so
+// objects: the full lists in supplied order plus the created subset, so
 // callers can report and calendar-sync what this call brought into being.
 export interface ResolvedRefs {
   projectIds: string[];
@@ -78,12 +78,19 @@ function partitionRefs<T>(refs: (string | T)[]): { existing: string[]; created: 
   return { existing, created };
 }
 
+// Creation follows the order of the drafts in each list. Put their IDs back
+// in the original positions alongside existing links.
+function orderedIds(refs: (string | NewProject | NewAction)[], createdIds: string[]): string[] {
+  let next = 0;
+  return refs.map(ref => typeof ref === 'string' ? ref : createdIds[next++]);
+}
+
 // Every existing-ID ref must resolve; a miss fails the whole call before any writes.
 function requireExisting(ids: string[], exists: (id: string) => boolean, entity: 'project' | 'action'): void {
   const cap = entity === 'project' ? 'Project' : 'Action';
   for (const id of ids) {
     if (!exists(id)) {
-      throw new Error(`${cap} "${id}" not found.\nHint: use {create: {name, description}} to create a new ${entity}, or query ${entity}s for the correct ID and link it with existingId.`);
+      throw new Error(`${cap} "${id}" not found.\nHint: use {create: {name, description}} to create a new ${entity}, or query ${entity}s for the correct ID and link it with {id: "..."}.`);
     }
   }
 }
@@ -142,8 +149,6 @@ function resolveRefs(store: Store, projects: (string | NewProject)[], actions: (
   const { existing: existingProjectIds, created: newProjects } = partitionRefs(projects);
   const { existing: existingActionIds, created: newActions } = partitionRefs(actions);
 
-  const automations = newProjects.map(project => project.automations === undefined ? undefined : assertAutomationDeclarations(project.automations));
-
   const recurrences = newActions.map(action => {
     if (action.delegation !== undefined) assertDelegation(action.delegation);
     assertScheduling(action);
@@ -171,6 +176,8 @@ function resolveRefs(store: Store, projects: (string | NewProject)[], actions: (
 
   // Validate related_projects references (existing projects or ones created here).
   for (const proj of newProjects) requireRelatedProjects(store, proj.related_projects ?? [], newProjectIds);
+  const projectExists = (id: string) => newProjectIds.includes(id) || !!store.getProject(id);
+  const automations = newProjects.map(project => project.automations === undefined ? undefined : assertAutomationDeclarations(project.automations, projectExists));
 
   // Resolve every draft before creating anything: a later unreadable source or
   // conflicting input must not leave earlier projects/actions behind.
@@ -211,8 +218,8 @@ function resolveRefs(store: Store, projects: (string | NewProject)[], actions: (
   }
 
   return {
-    projectIds: [...existingProjectIds, ...newProjectIds],
-    actionIds: [...existingActionIds, ...newActionIds],
+    projectIds: orderedIds(projects, newProjectIds),
+    actionIds: orderedIds(actions, newActionIds),
     createdProjectIds: newProjectIds,
     createdActionIds: newActionIds,
   };
@@ -220,26 +227,27 @@ function resolveRefs(store: Store, projects: (string | NewProject)[], actions: (
 
 // Create a new entry, optionally creating new projects and actions in the same
 // call. The entry is always new — editing an existing entry is updateEntry.
-export function handleCapture(store: Store, args: CaptureArgs, now?: Date): CaptureResult {
-  return trackMutation(store, () => capture(store, args, now)).value;
+export function handleCapture(store: Store, args: CaptureArgs, now = new Date(), entryTime?: Date): CaptureResult {
+  return trackMutation(store, () => capture(store, args, now, entryTime)).value;
 }
-function capture(store: Store, args: CaptureArgs, now?: Date): CaptureResult {
-  const currentTime = now ?? new Date();
+
+/** Select the timestamp used by both the entry body references and its weekly file. */
+export function nextCaptureTime(store: Store, now: Date): Date {
+  const existingTimestamps = new Set(store.getEntries().map(entry => entry.meta.created));
+  const time = new Date(now);
+  while (existingTimestamps.has(formatTimestamp(time))) time.setMinutes(time.getMinutes() + 1);
+  return time;
+}
+
+function capture(store: Store, args: CaptureArgs, currentTime: Date, plannedEntryTime?: Date): CaptureResult {
   const dataDir = store.getDataDir();
 
   const content = resolveMarkdownSource(args.content, args.content_file, 'content');
   if (content === undefined) throw new Error('Provide either content or content_file.');
   validateEntryContent(content);
 
-  // Create the entry — resolve timestamp collisions so each entry ID is unique.
-  const existingTimestamps = new Set(store.getEntries().map(e => e.meta.created));
-  let timestamp = formatTimestamp(currentTime);
-  const entryTime = new Date(currentTime);
-  while (existingTimestamps.has(timestamp)) {
-    entryTime.setMinutes(entryTime.getMinutes() + 1);
-    timestamp = formatTimestamp(entryTime);
-  }
-  const entryId = timestamp;
+  const entryTime = plannedEntryTime ?? nextCaptureTime(store, currentTime);
+  const entryId = formatTimestamp(entryTime);
 
   // Derive the weekly file from entryTime, not currentTime: the collision bump
   // above can carry the entry past midnight into the next week (or year).

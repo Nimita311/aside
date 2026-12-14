@@ -1,34 +1,34 @@
 import { describe, expect, it } from 'vitest';
 import { extractLocationReferences, locationDisplay, locationHandle, locationMentions, parseLocationHandle, type LocationReference } from '../src/core/location-reference.js';
 
-const geo = '#location/?geo=51.5034,-0.1276';
-const postal = '#location/?postal=10%20Downing%20Street/London/SW1A%202AA/UK/';
+const geo = 'aside:/location/?geo=51.5034,-0.1276';
+const postal = 'aside:/location/?postal=10%20Downing%20Street/London/SW1A%202AA/UK/';
 
 describe('location handle values', () => {
   it('accepts coordinates, postal-only content and both independent fields', () => {
     expect(parseLocationHandle(geo)).toEqual({ geo: { latitude: 51.5034, longitude: -0.1276 } });
     expect(parseLocationHandle(postal)).toEqual({ postal: ['10 Downing Street', 'London', 'SW1A 2AA', 'UK'] });
     expect(parseLocationHandle(`${geo}&postal=10%20Downing%20Street/London/`)).toEqual({ geo: { latitude: 51.5034, longitude: -0.1276 }, postal: ['10 Downing Street', 'London'] });
-    expect(parseLocationHandle('#location/?postal=London&geo=51.5,-0.1')).toEqual({ postal: ['London'], geo: { latitude: 51.5, longitude: -0.1 } });
+    expect(parseLocationHandle('aside:/location/?postal=London&geo=51.5,-0.1')).toEqual({ postal: ['London'], geo: { latitude: 51.5, longitude: -0.1 } });
   });
 
   it('supports the RFC 5870 WGS-84 altitude and uncertainty subset', () => {
-    expect(parseLocationHandle('#location/?geo=-90,180,-50.25;crs=wgs84;u=0')).toEqual({ geo: { latitude: -90, longitude: 180, altitude: -50.25, uncertainty: 0 } });
-    expect(parseLocationHandle('#location/?geo=90,-180;CRS=WGS84;U=12.5')).toEqual({ geo: { latitude: 90, longitude: -180, uncertainty: 12.5 } });
-    expect(parseLocationHandle('#location/?geo=51.5%2C-0.1%3Bu%3D20')).toEqual({ geo: { latitude: 51.5, longitude: -0.1, uncertainty: 20 } });
+    expect(parseLocationHandle('aside:/location/?geo=-90,180,-50.25;crs=wgs84;u=0')).toEqual({ geo: { latitude: -90, longitude: 180, altitude: -50.25, uncertainty: 0 } });
+    expect(parseLocationHandle('aside:/location/?geo=90,-180;CRS=WGS84;U=12.5')).toEqual({ geo: { latitude: 90, longitude: -180, uncertainty: 12.5 } });
+    expect(parseLocationHandle('aside:/location/?geo=51.5%2C-0.1%3Bu%3D20')).toEqual({ geo: { latitude: 51.5, longitude: -0.1, uncertainty: 20 } });
   });
 
   it('decodes postal components once without treating plus or encoded slashes as separators', () => {
-    const handle = '#location/?postal=A+B/20%2F22%20High%20St/100%2525/%E6%9D%B1%E4%BA%AC/';
+    const handle = 'aside:/location/?postal=A+B/20%2F22%20High%20St/100%2525/%E6%9D%B1%E4%BA%AC/';
     const ref = { postal: ['A+B', '20/22 High St', '100%25', '東京'] };
     expect(parseLocationHandle(handle)).toEqual(ref);
-    expect(locationHandle(ref)).toBe('#location/?postal=A%2BB/20%2F22%20High%20St/100%2525/%E6%9D%B1%E4%BA%AC/');
+    expect(locationHandle(ref)).toBe('aside:/location/?postal=A%2BB/20%2F22%20High%20St/100%2525/%E6%9D%B1%E4%BA%AC/');
   });
 
   it('canonicalizes key order and escaping while retaining postal spelling and component order', () => {
-    const input = '#location/?postal=St.%20John%27s/Country&geo=051.5000,-000.1000;crs=WGS84;u=2.00';
+    const input = 'aside:/location/?postal=St.%20John%27s/Country&geo=051.5000,-000.1000;crs=WGS84;u=2.00';
     const ref = parseLocationHandle(input)!;
-    expect(locationHandle(ref)).toBe('#location/?geo=51.5,-0.1;u=2&postal=St.%20John%27s/Country/');
+    expect(locationHandle(ref)).toBe('aside:/location/?geo=51.5,-0.1;u=2&postal=St.%20John%27s/Country/');
     expect(parseLocationHandle(locationHandle(ref))).toEqual(ref);
     expect(locationDisplay(ref)).toBe("St. John's, Country");
     expect(locationDisplay({ geo: { latitude: 51.5, longitude: -0.1 } })).toBe('51.5, -0.1');
@@ -37,25 +37,25 @@ describe('location handle values', () => {
   it('serializes exponent-form JavaScript numbers as RFC decimal numbers', () => {
     const ref = { geo: { latitude: 1e-7, longitude: -0, altitude: 1e21, uncertainty: 1e-8 } };
     const handle = locationHandle(ref);
-    expect(handle).toBe('#location/?geo=0.0000001,0,1000000000000000000000;u=0.00000001');
+    expect(handle).toBe('aside:/location/?geo=0.0000001,0,1000000000000000000000;u=0.00000001');
     expect(parseLocationHandle(handle)).toEqual({ geo: { latitude: 1e-7, longitude: 0, altitude: 1e21, uncertainty: 1e-8 } });
   });
 
   it.each([
-    '', '#location/', '#location/?', '#location/?geo=', '#location/?postal=', '#location/?postal=/',
-    '#location/?geo=1,2&geo=3,4', '#location/?postal=A&postal=B', '#location/?geo=1,2&label=Office',
-    '#location/?GEO=1,2', '#location/?%67eo=1,2', '#location/?geo=1,2&', '#location/?geo=1,2#extra',
-    '#location/?geo=91,0', '#location/?geo=0,-181', '#location/?geo=1', '#location/?geo=1,2,3,4',
-    '#location/?geo=+1,2', '#location/?geo=.1,2', '#location/?geo=1.,2', '#location/?geo=1e1,2',
-    '#location/?geo=NaN,2', '#location/?geo=1,Infinity', '#location/?geo=1,2,NaN',
-    '#location/?geo=1,2\n', '#location/?geo=1,2%0A', '#location/?geo=1,2%0D%0A',
-    '#location/?geo=1,2;u=-1', '#location/?geo=1,2;u=+1', '#location/?geo=1,2;u=1e2',
-    '#location/?geo=1,2;crs=other', '#location/?geo=1,2;u=1;crs=wgs84', '#location/?geo=1,2;u=1;u=2',
-    '#location/?geo=1,2;zoom=10', '#location/?geo=1,2;crs=wgs84;crs=wgs84',
-    '#location/?postal=/A', '#location/?postal=A//B', '#location/?postal=A//',
-    '#location/?postal=%', '#location/?postal=%GG', '#location/?postal=%C0%AF', '#location/?postal=%ED%A0%80',
-    '#location/?postal=A%00B', '#location/?postal=%0A', '#location/?postal=%20%20',
-    '#location/?postal=Raw space', '#location/?postal=東京', '#location/?postal=A&B', '#location/?postal=A=B',
+    '', 'aside:/location/', 'aside:/location/?', 'aside:/location/?geo=', 'aside:/location/?postal=', 'aside:/location/?postal=/',
+    'aside:/location/?geo=1,2&geo=3,4', 'aside:/location/?postal=A&postal=B', 'aside:/location/?geo=1,2&label=Office',
+    'aside:/location/?GEO=1,2', 'aside:/location/?%67eo=1,2', 'aside:/location/?geo=1,2&', 'aside:/location/?geo=1,2#extra',
+    'aside:/location/?geo=91,0', 'aside:/location/?geo=0,-181', 'aside:/location/?geo=1', 'aside:/location/?geo=1,2,3,4',
+    'aside:/location/?geo=+1,2', 'aside:/location/?geo=.1,2', 'aside:/location/?geo=1.,2', 'aside:/location/?geo=1e1,2',
+    'aside:/location/?geo=NaN,2', 'aside:/location/?geo=1,Infinity', 'aside:/location/?geo=1,2,NaN',
+    'aside:/location/?geo=1,2\n', 'aside:/location/?geo=1,2%0A', 'aside:/location/?geo=1,2%0D%0A',
+    'aside:/location/?geo=1,2;u=-1', 'aside:/location/?geo=1,2;u=+1', 'aside:/location/?geo=1,2;u=1e2',
+    'aside:/location/?geo=1,2;crs=other', 'aside:/location/?geo=1,2;u=1;crs=wgs84', 'aside:/location/?geo=1,2;u=1;u=2',
+    'aside:/location/?geo=1,2;zoom=10', 'aside:/location/?geo=1,2;crs=wgs84;crs=wgs84',
+    'aside:/location/?postal=/A', 'aside:/location/?postal=A//B', 'aside:/location/?postal=A//',
+    'aside:/location/?postal=%', 'aside:/location/?postal=%GG', 'aside:/location/?postal=%C0%AF', 'aside:/location/?postal=%ED%A0%80',
+    'aside:/location/?postal=A%00B', 'aside:/location/?postal=%0A', 'aside:/location/?postal=%20%20',
+    'aside:/location/?postal=Raw space', 'aside:/location/?postal=東京', 'aside:/location/?postal=A&B', 'aside:/location/?postal=A=B',
   ])('rejects malformed complete handles: %s', handle => {
     expect(parseLocationHandle(handle)).toBeNull();
   });
@@ -77,7 +77,7 @@ describe('location handle values', () => {
 
 describe('location mentions in Markdown', () => {
   it('reports authored tokens and exact prose positions without matching malformed prefixes', () => {
-    const prose = `Meet at ${geo}, then ${postal}. Invalid #location/?geo=1,2oops and #location/?geo=1,2&extra=x.`;
+    const prose = `Meet at ${geo}, then ${postal}. Invalid aside:/location/?geo=1,2oops and aside:/location/?geo=1,2&extra=x.`;
     const mentions = locationMentions(prose);
     expect(mentions.map(value => value.handle)).toEqual([geo, postal]);
     expect(mentions.map(value => prose.slice(value.index, value.index + value.length))).toEqual([geo, postal]);
@@ -85,7 +85,7 @@ describe('location mentions in Markdown', () => {
   });
 
   it('preserves valid postal component dots while separating sentence punctuation', () => {
-    const short = '#location/?postal=St.';
+    const short = 'aside:/location/?postal=St.';
     for (const text of [short, `${short},`, `${short}?!`]) {
       const mention = locationMentions(text)[0];
       expect(mention.handle).toBe(short);
@@ -96,7 +96,7 @@ describe('location mentions in Markdown', () => {
     expect(locationMentions(`${postal}.,?!`)[0].handle).toBe(postal);
     expect(locationMentions(`${geo}.`)[0].handle).toBe(geo);
     expect(locationMentions(`${geo};u=10;`)[0].handle).toBe(`${geo};u=10`);
-    expect(locationMentions('#location/?postal=St...')[0].handle).toBe('#location/?postal=St...');
+    expect(locationMentions('aside:/location/?postal=St...')[0].handle).toBe('aside:/location/?postal=St...');
   });
 
   it('bounds scanning work for long unmatched labels and punctuation, retaining valid inner links', () => {
@@ -110,7 +110,7 @@ describe('location mentions in Markdown', () => {
   });
 
   it('extracts authored link destinations and bare handles without interpreting display labels', () => {
-    const destination = '#location/?postal=Named%20Address&geo=1.00,2.00';
+    const destination = 'aside:/location/?postal=Named%20Address&geo=1.00,2.00';
     const markdown = `[A completely different place](${destination}) ${postal}`;
     const references = extractLocationReferences(markdown);
     expect(references.map(value => value.handle)).toEqual([destination, postal]);
@@ -140,14 +140,14 @@ describe('location mentions in Markdown', () => {
   });
 
   it('resolves only used full, collapsed, and shortcut reference links', () => {
-    const markdown = `[Office][place] [Place][] [PLACE]\n\n[place]: <${postal}> "Office"\n[unused]: #location/?postal=Unused/GB/`;
+    const markdown = `[Office][place] [Place][] [PLACE]\n\n[place]: <${postal}> "Office"\n[unused]: aside:/location/?postal=Unused/GB/`;
     expect(extractLocationReferences(markdown).map(value => value.handle)).toEqual([postal, postal, postal]);
     expect(extractLocationReferences(`[unused]: ${postal}`)).toEqual([]);
     expect(extractLocationReferences(`[Office][missing]\n\n[unused]: ${postal}`)).toEqual([]);
   });
 
   it('normalizes reference IDs and uses the first valid definition', () => {
-    const markdown = `[Office][  Main\n Office ]\n\n[main office]:\n  ${postal}\n  'First title'\n[MAIN OFFICE]: #location/?postal=Other/GB/`;
+    const markdown = `[Office][  Main\n Office ]\n\n[main office]:\n  ${postal}\n  'First title'\n[MAIN OFFICE]: aside:/location/?postal=Other/GB/`;
     expect(extractLocationReferences(markdown).map(value => value.handle)).toEqual([postal]);
   });
 
@@ -165,11 +165,11 @@ describe('location mentions in Markdown', () => {
   });
 
   it('applies Markdown destination escapes without promoting deliberately escaped hashes', () => {
-    const meaningful = '#location/?postal=A_B/';
-    expect(extractLocationReferences('[Office](#location/?postal=A\\_B/)')).toEqual([{ ref: { postal: ['A_B'] }, handle: meaningful }]);
-    expect(extractLocationReferences('[Office][p]\n\n[p]: #location/?postal=A\\_B/')).toEqual([{ ref: { postal: ['A_B'] }, handle: meaningful }]);
-    expect(extractLocationReferences('[Office](\\#location/?postal=A\\_B/)')).toEqual([]);
-    expect(extractLocationReferences('<a href="#location/?postal=A\\_B/">Office</a>')).toEqual([]);
+    const meaningful = 'aside:/location/?postal=A_B/';
+    expect(extractLocationReferences('[Office](aside:/location/?postal=A\\_B/)')).toEqual([{ ref: { postal: ['A_B'] }, handle: meaningful }]);
+    expect(extractLocationReferences('[Office][p]\n\n[p]: aside:/location/?postal=A\\_B/')).toEqual([{ ref: { postal: ['A_B'] }, handle: meaningful }]);
+    expect(extractLocationReferences('[Office](\\aside:/location/?postal=A\\_B/)')).toEqual([]);
+    expect(extractLocationReferences('<a href="aside:/location/?postal=A\\_B/">Office</a>')).toEqual([]);
   });
 
   it('resolves blockquote definitions without scanning external link labels or unused definitions', () => {
@@ -208,7 +208,7 @@ describe('location mentions in Markdown', () => {
   it('decodes HTML href separators without promoting browser-literal entity hashes', () => {
     const encoded = `${geo}&amp;postal=Office/GB/`;
     expect(extractLocationReferences(`<a href="${encoded}">Office</a>`).map(value => value.handle)).toEqual([`${geo}&postal=Office/GB/`]);
-    for (const href of ['&#35;location/?postal=Office/GB/', '&num;location/?postal=Office/GB/', '#location/?postal=A&#35;B/']) {
+    for (const href of ['&#35;location/?postal=Office/GB/', '&num;location/?postal=Office/GB/', 'aside:/location/?postal=A&#35;B/']) {
       expect(extractLocationReferences(`<a href="${href}">Office</a>`)).toEqual([]);
     }
   });

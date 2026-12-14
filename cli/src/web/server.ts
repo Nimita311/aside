@@ -21,6 +21,8 @@ import { assertManagedPath, isManagedInstancePath } from '../core/managed-path.j
 import { assertWebappSidebar, SidebarConflictError } from '../core/webapp-config.js';
 import type { WebappSidebarSection } from '../core/types.js';
 import { errorMessage } from '../core/error.js';
+import { parseResourceUrl, type ResourceTarget } from '../core/resource-url.js';
+import type { ResourceInspection } from '../core/resource-inspection.js';
 
 // The application shell runs scripts only from the daemon's own assets, so
 // sanitizer-escaping record content cannot execute as the app. Authored media
@@ -40,6 +42,8 @@ export interface WebBackend {
   data(path: string, refresh: boolean): Promise<DataSnapshot>;
   mcp?: () => Backend;
   query?(path: string, args: GraphQLArgs, signal: AbortSignal): Promise<GraphQLResult>;
+  inspectResource?(path: string, target: ResourceTarget): Promise<ResourceInspection | null>;
+  attachmentPath?(path: string, id: string, filename?: string): string | null;
   updateSidebar?(path: string, sidebar: WebappSidebarSection[], expectedSidebar: WebappSidebarSection[]): Promise<void>;
   years?(path: string): readonly string[];
   subscribe?(path: string, changed: () => void): () => void;
@@ -316,6 +320,14 @@ export class AsideWebServer {
       }
       if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, 'Method not allowed');
       if (!endpoint) return json(instance);
+      if (endpoint === 'resource') {
+        if (!this.backend.inspectResource) throw new WebError(503, 'Resource inspection is unavailable.');
+        const reference = parseResourceUrl(url.searchParams.get('url') ?? '');
+        if (!reference || reference.instance !== undefined) throw new WebError(400, 'Expected a source-relative Aside resource URL.');
+        const resource = await this.backend.inspectResource(instance.path, reference.target);
+        if (!resource) throw new WebError(404, 'Resource is unavailable in this instance.');
+        return json(resource);
+      }
       if (endpoint === 'data') {
         const data = await this.backend.data(instance.path, url.searchParams.get('refresh') === '1');
         let serialized = this.snapshots.get(data);
@@ -334,8 +346,19 @@ export class AsideWebServer {
         if (req.method !== 'GET') return send(405, 'Method not allowed');
         return this.streamWatch(instance.path, req, res);
       }
-      if (endpoint.startsWith('files/')) {
-        const file = path.resolve(instance.path, endpoint.slice(6));
+      let filePath: string | undefined;
+      if (endpoint.startsWith('files/')) filePath = endpoint.slice(6);
+      if (endpoint === 'attachment') {
+        const reference = parseResourceUrl(url.searchParams.get('url') ?? '');
+        if (reference?.target.kind !== 'artifact' || reference.instance !== undefined || reference.region !== undefined) {
+          throw new WebError(400, 'Expected a source-relative Aside artifact URL.');
+        }
+        const attachment = this.backend.attachmentPath?.(instance.path, reference.target.id, reference.target.filename);
+        if (!attachment) return send(404, 'Not found');
+        filePath = attachment;
+      }
+      if (filePath !== undefined) {
+        const file = path.resolve(instance.path, filePath);
         if (!file.startsWith(instance.path + path.sep)) return send(404, 'Not found');
         let real: string;
         try { real = await fs.realpath(file); }

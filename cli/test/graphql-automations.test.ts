@@ -52,8 +52,8 @@ describe('owner-scoped automation declarations', () => {
     const page = await view.list(scriptOwner);
     expect(page).toMatchObject({ offset: 0, count: 1, totalCount: 1 });
     expect(await observed(page.nodes[0])).toMatchObject({ schedule: definition.schedule, run: definition.run,
-      enabled: true, timeout: 'PT30M', overlap: 'latest', running: false, next: null });
-    expect(Object.keys(page.nodes[0]).sort()).toEqual(['enabled', 'log', 'name', 'next', 'overlap', 'run', 'running', 'schedule', 'timeout']);
+      enabled: true, timeout: 'PT30M', overlap: 'latest', resultProjects: [], running: false, next: null });
+    expect(Object.keys(page.nodes[0]).sort()).toEqual(['enabled', 'handle', 'log', 'name', 'next', 'overlap', 'resultProjects', 'run', 'running', 'schedule', 'timeout']);
     expect(await view.list({ declarations: {} })).toEqual({ nodes: [], offset: 0, count: 0, totalCount: 0 });
   });
 
@@ -74,7 +74,7 @@ describe('owner-scoped automation declarations', () => {
     const { view, diagnostics, runtime } = fixture();
     const page = await view.list({ declarations: { malformed: { schedule: { cron: 'invalid' }, run: { script: 'echo' } }, null: null }, filePath: '/project.md' });
     expect(page).toMatchObject({ count: 2, totalCount: 2 });
-    expect(page.nodes[0]).toMatchObject({ name: 'malformed', schedule: null, run: null, enabled: null, timeout: null, overlap: null });
+    expect(page.nodes[0]).toMatchObject({ name: 'malformed', schedule: null, run: null, enabled: null, timeout: null, overlap: null, resultProjects: null });
     expect(diagnostics).toEqual([
       expect.objectContaining({ severity: 'error', code: 'invalid_automation', field: 'automations.malformed', file: '/project.md' }),
       expect.objectContaining({ severity: 'error', code: 'invalid_automation', field: 'automations.null', file: '/project.md' }),
@@ -86,7 +86,7 @@ describe('owner-scoped automation declarations', () => {
     const artifact = {kind: 'artifact', id: 'context'};
     const resolveArtifactPrompt = vi.fn(() => artifact);
     const owner = { declarations: { digest: { schedule: { at: '2026-11-01T12:00:00Z' },
-      run: { model: 'RETIRED_SELECTION', prompt: '#artifact/2026-10-08-context' } } }, projectId: 'owner', filePath: '/owner.md' };
+      run: { model: 'RETIRED_SELECTION', prompt: '2026-10-08-context' } } }, projectId: 'owner', filePath: '/owner.md' };
     const view = new AutomationView(root, {runtime: async () => ({available: true, jobs: [], runs: []}), diagnostics: [], resolveArtifactPrompt});
     const page = await view.list(owner);
     expect(resolveArtifactPrompt).not.toHaveBeenCalled();
@@ -96,8 +96,8 @@ describe('owner-scoped automation declarations', () => {
     expect(execution.prompt()).toBe(artifact);
     expect(execution.prompt()).toBe(artifact);
     expect(resolveArtifactPrompt).toHaveBeenCalledOnce();
-    expect(resolveArtifactPrompt).toHaveBeenCalledWith('#artifact/2026-10-08-context', owner, 'digest');
-    expect(owner.declarations.digest.run.prompt).toEqual('#artifact/2026-10-08-context');
+    expect(resolveArtifactPrompt).toHaveBeenCalledWith('2026-10-08-context', owner, 'digest');
+    expect(owner.declarations.digest.run.prompt).toEqual('2026-10-08-context');
   });
 
   it('diagnoses invalid saved prompts without resolving them or exposing configuration', async () => {
@@ -245,7 +245,7 @@ describe('GraphQL automation owner relationships', () => {
     const store = new Store(temporary);
     try {
       handleUpdateInstance(store, {automations: {digest: {schedule: definition.schedule,
-        run: {model: 'RETIRED_SELECTION', prompt: '#artifact/2026-10-10-instructions'}}}});
+        run: {model: 'RETIRED_SELECTION', prompt: '2026-10-10-instructions'}}}});
       const registry = new InstanceRegistry([temporary]); registry.activate(temporary);
       const session = new InstanceSession(registry, {knownInstances: async () => [temporary], issues: async () => []}, [], false);
       const load = vi.fn((): Store => {throw new Error('Declaration metadata must not load records');});

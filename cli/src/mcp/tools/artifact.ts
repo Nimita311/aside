@@ -3,8 +3,8 @@ import type {ArtifactImport, PreparedArtifactSource} from '../../source/artifact
 export type {ArtifactImport} from '../../source/artifact-source.js';
 import {formatAttachmentFiles} from '../format.js';
 import {formatList, formatScalar} from '../../core/text.js';
-import {formatDate, formatTimestamp} from '../../core/date.js';
-import {toKebabCase} from '../../core/slug.js';
+import {formatTimestamp} from '../../core/date.js';
+import {linkId} from '../../core/link-edits.js';
 import {artifactAttachmentPath, artifactFilePath, artifactHandle, artifactContentFilename} from '../../core/artifact.js';
 import type {Artifact, ArtifactFrontMatter} from '../../core/types.js';
 import {resolveMarkdownSource} from './content-source.js';
@@ -69,9 +69,25 @@ export interface PreparedArtifactCreate {
 
 /** Resolve every source and validate the complete create without durable writes. */
 export function prepareCreateArtifact(store: Store, args: CreateArtifactArgs, now = new Date()): PreparedArtifactCreate {
+  return prepareCreateArtifacts(store, [{create: args, now}])[0];
+}
+
+/** Plan all source files before validating references between new artifacts. */
+export function prepareCreateArtifacts(store: Store, requests: readonly {create: CreateArtifactArgs; now?: Date}[]): PreparedArtifactCreate[] {
+  const drafts = requests.map(({create, now = new Date()}) => artifactDraft(store, create, now));
+  const ids = new Set<string>();
+  for (const {id} of drafts) {
+    if (ids.has(id)) throw new Error(`Two new artifacts derive the same ID "${id}". Choose different names.`);
+    ids.add(id);
+  }
+  for (const draft of drafts) draft.source.validate(draft.artifact, {creates: drafts});
+  return drafts.map(({id, artifact, contentFile, commit}) => ({id, artifact, contentFile, commit}));
+}
+
+function artifactDraft(store: Store, args: CreateArtifactArgs, now: Date) {
   requireText(args.name, 'name');
   requireText(args.description, 'description');
-  const id = `${formatDate(now)}-${toKebabCase(args.name)}`;
+  const id = linkId(args, now);
   const file = artifactFilePath(store.getDataDir(), id);
   const source = store.prepareArtifactSource(id, {creating: true, file, imports: args.files});
   const body = resolveMarkdownSource(args.body, args.body_file, 'body') ?? '';
@@ -79,11 +95,10 @@ export function prepareCreateArtifact(store: Store, args: CreateArtifactArgs, no
   const artifact = { frontMatter, body };
   const {imports} = source;
   setAttachments(frontMatter, source.attachments);
-  source.validate(artifact);
   const primary = artifactContentFilename(artifact);
   const contentFile = primary === undefined ? undefined : imports.find(imported => imported.filename === primary)?.source
     ?? artifactAttachmentPath(store.getDataDir(), id, primary);
-  return {id, artifact, ...(contentFile ? {contentFile} : {}), commit: () => {
+  return {id, artifact, source, imports, contentFile, commit: () => {
     source.commitFiles();
     store.saveArtifact(id, frontMatter, body, file);
     store.addIndexEntry('artifacts', file, id, args.description);
@@ -111,7 +126,7 @@ function updateArtifact(store: Store, args: UpdateArtifactArgs): string {
   // omitted a malformed list. Preflight the same owned fields the write updates.
   const fields = ['attachments', ...(args.name !== undefined ? ['name'] : [])];
   setAttachments(frontMatter, source.attachments);
-  source.validate(artifact, fields, replacement === undefined);
+  source.validate(artifact, {fields, preserveBody: replacement === undefined});
   source.commitFiles();
   if (replacement !== undefined || args.name !== undefined) {
     store.saveArtifact(args.id, frontMatter, replacement, file, fields);

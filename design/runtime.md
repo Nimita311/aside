@@ -21,8 +21,8 @@ content, changed identity, and unsafe destinations.
 
 ## Record identity
 
-Named records derive identity from creation date and name; entries use their
-creation timestamp. Renaming never changes an existing ID, filename, or reference.
+Named records derive identity from creation date and name. Entries use their
+creation timestamp. Display name changes preserve the ID, filename, and references.
 Names retain their authored spelling. Slugs normalize presentation variants and
 support Unicode while remaining safe on case- and normalization-insensitive
 filesystems. Entity type is part of identity.
@@ -34,8 +34,12 @@ must survive ordinary edits.
 
 ## Instances
 
-An instance is a directory with an `aside.md` manifest. Its durable ID survives
-renaming and moving; its canonical directory identifies the local registration.
+Each instance directory has an `aside.md` manifest. It is part of the portable
+instance record and follows the same read and write rules as other records.
+`.aside` holds device-local settings for finding and running instances.
+
+The instance keeps its durable ID when renamed or moved. Its canonical directory
+identifies the local registration.
 Independent directories remain distinct even when their IDs collide. User
 instructions belong only to their selected instance. Prefer one instance unless
 the user wants a lasting separation of context.
@@ -86,9 +90,11 @@ observations or invalid results block writes. The daemon evaluates the plan
 locally and groups changes into one write per affected file. Apply follows the
 ordinary rules for reporting confirmed effects.
 
-Managed backlinks can be queried independently of deletion. Deletion of a saved
-entry, project, action, or artifact checks incoming references again and blocks
-removal while any remain or the check is incomplete.
+Managed backlink checks cover the checkout being edited and can run independently
+of deletion. Deleting a saved entry, project, action, or artifact rechecks
+incoming references and blocks removal while any remain or the check is
+incomplete. Managed address changes update incoming references in that checkout
+or are blocked.
 Use bulk Markdown edits for saved record bodies and typed updates for other sources.
 
 ## Search

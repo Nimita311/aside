@@ -39,16 +39,16 @@ function fixture(): Record<string, string> {
   return {
     'aside.md': '---\nid: portable\nname: Portable\n---\n',
     'notes/2026/index.yaml': `- id: ${ENTRY}\n  description: Capture`,
-    [`notes/2026/${WEEK}.md`]: `---\nweek: 40\nweek_start: ${WEEK}\nweek_end: 2026-10-04\n---\n\n---\n\x60\x60\x60entry\ncreated: ${ENTRY}\nprojects: [${P}]\nactions: [${A}]\n\x60\x60\x60\n\nMention #project/${Q} and #artifact/${FIRST}. [Document](../../assets/brief.md)`,
+    [`notes/2026/${WEEK}.md`]: `---\nweek: 40\nweek_start: ${WEEK}\nweek_end: 2026-10-04\n---\n\n---\n\x60\x60\x60entry\ncreated: ${ENTRY}\nprojects: [${P}]\nactions: [${A}]\n\x60\x60\x60\n\nMention aside:/project/${Q} and aside:/artifact/${FIRST}. [Document](../../assets/brief.md)`,
     'projects/2026/index.yaml': `- id: ${P}\n  description: Work\n- id: ${Q}\n  description: Related`,
-    [`projects/2026/${P}.md`]: record('Work', `#artifact/${FIRST}/notes.md`, `related_projects:\n  - project: ${Q}\n    description: Forward\n`),
+    [`projects/2026/${P}.md`]: record('Work', `aside:/artifact/${FIRST}/notes.md`, `related_projects:\n  - project: ${Q}\n    description: Forward\n`),
     [`projects/2026/${Q}.md`]: record('Related', '[Document](../../assets/brief.md)', `related_projects:\n  - project: ${P}\n    description: Return\n`),
     'actions/2026/index.yaml': `- id: ${A}\n  description: Review`,
-    [`actions/2026/${A}.md`]: record('Review', `#artifact/${FIRST}`),
+    [`actions/2026/${A}.md`]: record('Review', `aside:/artifact/${FIRST}`),
     'artifacts/2026/index.yaml': `- id: ${FIRST}\n  description: Guide\n- id: ${SECOND}\n  description: Report`,
     [`artifacts/2026/${FIRST}.md`]: record('Guide', '', 'attachments: [notes.md]\n'),
-    [`artifacts/2026/${SECOND}.md`]: record('Report', `#artifact/${FIRST}/notes.md`, 'attachments: [image.png]\n'),
-    [attachment]: `---\nexample: '#artifact/${FIRST}'\n---\n#artifact/${SECOND}/image.png #artifact/${SECOND} \x60#artifact/${FIRST}\x60`,
+    [`artifacts/2026/${SECOND}.md`]: record('Report', `aside:/artifact/${FIRST}/notes.md`, 'attachments: [image.png]\n'),
+    [attachment]: `---\nexample: 'aside:/artifact/${FIRST}'\n---\naside:/artifact/${SECOND}/image.png aside:/artifact/${SECOND} \x60aside:/artifact/${FIRST}\x60`,
     [`artifacts/2026/${SECOND}/image.png`]: 'binary placeholder',
   };
 }
@@ -116,7 +116,7 @@ describe('portable record model', () => {
     const { dir, disk, browser, source } = await load();
     const weeklyPath = `notes/2026/${WEEK}.md`;
     const previous = disk.getEntries()[0];
-    const content = `Read #artifact/${FIRST}/notes.md`;
+    const content = `Read aside:/artifact/${FIRST}/notes.md`;
     source.files[weeklyPath] = source.files[weeklyPath].replace(previous.content, content);
     disk.saveEntry(ENTRY, join(dir, weeklyPath), source.files[weeklyPath]);
     const update = await browser.check('full', {weeks: [], entities: [], assets: []}, [weeklyPath]);
@@ -124,7 +124,7 @@ describe('portable record model', () => {
     const graph = await browser.getRelations();
     expect(graph).toEqual(disk.getRelations());
     expect(graph.artifactsByEntity.get(`#entry/${ENTRY}`)).toEqual([FIRST]);
-    expect(graph.artifactBacklinks.get(FIRST)).toEqual([`#action/${A}`]);
+    expect(graph.artifactBacklinks.get(FIRST)).toEqual([`aside:/action/${A}`]);
     expect(graph.projectsByArtifact.get(FIRST)).toEqual([P]);
     expect(source.reads).not.toContain(attachment);
   });
@@ -132,7 +132,7 @@ describe('portable record model', () => {
   it('omits unindexed attachment targets from browser contextual relationships', async () => {
     const { browser, source } = await load();
     const projectPath = `projects/2026/${Q}.md`;
-    source.files[projectPath] = record('Work', `#artifact/${FIRST}/missing.md`);
+    source.files[projectPath] = record('Work', `aside:/artifact/${FIRST}/missing.md`);
     const update = await browser.check('full', {weeks: [], entities: [], assets: []}, [projectPath]);
     update!.apply();
     const graph = await browser.getRelations();

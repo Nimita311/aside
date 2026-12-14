@@ -15,7 +15,7 @@ export interface AutomationJobRuntime {
 export interface AutomationRunRuntime {
   id: string; key: string; name: string; scope: AutomationScope; projectId?: string; actionId?: string; templateId?: string; original?: string; definedIn: string;
   status: RunRecord['status']; occurrence: string; started: string; finished?: string; latenessMs: number;
-  error?: string; completionError?: string; cwd?: string; prompt?: string; model?: string; command?: string; args?: string[];
+  error?: string; completionError?: string; resultEntryId?: string; resultError?: string; cwd?: string; prompt?: string; model?: string; command?: string; args?: string[];
   pid?: number; exitCode?: number | null; signal?: string | null; stdoutLog: string; stderrLog: string;
 }
 export interface AutomationRuntimeSnapshot {
@@ -46,7 +46,8 @@ export function automationRunRuntime(run: RunRecord & {directory: string}): Auto
   return {
     ...identity(run), id: run.id, key: run.key, definedIn: run.definedIn,
     status: run.status, occurrence: run.occurrence, started: run.started, finished: run.finished,
-    latenessMs: run.latenessMs, error: run.error, completionError: run.completionError, cwd: run.cwd, prompt: run.prompt,
+    latenessMs: run.latenessMs, error: run.error, completionError: run.completionError,
+    resultEntryId: run.resultEntryId, resultError: run.resultError, cwd: run.cwd, prompt: run.prompt,
     model: run.model?.name, command: run.command, args: run.args, pid: run.pid,
     exitCode: run.exitCode, signal: run.signal,
     stdoutLog: join(run.directory, 'stdout.log'), stderrLog: join(run.directory, 'stderr.log'),

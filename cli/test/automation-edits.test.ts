@@ -10,7 +10,7 @@ import { handleUpdateInstance } from '../src/mcp/tools/instance.js';
 import { applyAutomationEditsToMetadata, assertAutomationEdits, type AutomationEdits } from '../src/core/automation-edits.js';
 
 const task = (script: string) => ({schedule: {at: '2099-01-01T00:00:00Z'}, run: {script}});
-it.each(['Literal instructions', {artifact: '#artifact/2026-10-08-instructions'}, '#artifact/2026-10-08-instructions/prompt.md', '#artifact/not-an-id'])('rejects invalid authored prompt patches before merging: %j', prompt => {
+it.each(['Literal instructions', {artifact: 'aside:/artifact/2026-10-08-instructions'}, 'aside:/artifact/2026-10-08-instructions/prompt.md', 'aside:/artifact/not-an-id'])('rejects invalid authored prompt patches before merging: %j', prompt => {
   expect(() => assertAutomationEdits({patch: {job: {run: {prompt}}}})).toThrow(/run.prompt/);
 });
 let dir: string, store: Store, project: string;
@@ -33,6 +33,21 @@ for (const kind of ['project', 'instance'] as const) describe(`${kind} partial a
     writeFileSync(file(), original.replace(/\n---(?=\n)/, `\n${metadata}\n---`));
     store.rebuild();
   }
+
+  it('validates only supplied result destinations and preserves or clears the list on patch', () => {
+    write({upsert: {daily: {...task('echo'), resultProjects: [project]}}});
+    write({patch: {daily: {enabled: false}}});
+    expect(jobs()!.daily).toEqual({...task('echo'), enabled: false, resultProjects: [project]});
+    const original = readFileSync(file(), 'utf8');
+    for (const resultProjects of [[project, project], [''], [`aside:/project/${project}`], ['2026-10-08-missing']]) {
+      expect(() => write({patch: {daily: {resultProjects}}})).toThrow('resultProjects');
+      expect(readFileSync(file(), 'utf8')).toBe(original);
+    }
+    write({patch: {daily: {resultProjects: []}}});
+    expect(jobs()!.daily).toMatchObject({resultProjects: []});
+    write({patch: {daily: {resultProjects: null}}});
+    expect(jobs()!.daily).toEqual({...task('echo'), enabled: false});
+  });
 
   it('updates one job while preserving invalid siblings, retired models and custom YAML nodes', () => {
     seed(`automations:
@@ -63,25 +78,25 @@ copy: *precise`);
       timezone: America/Los_Angeles # keep authored zone
     run:
       model: RETIRED_GPT_MODEL # keep unavailable model
-      prompt: "#artifact/2026-10-08-instructions" # keep instructions
+      prompt: "2026-10-08-instructions" # keep instructions
     enabled: true
     timeout: PT1M
     overlap: skip
   broken: {invalid: true} # keep malformed sibling`);
     write({patch: {retired: {enabled: false, timeout: 'PT2M', schedule: {timezone: null}}}});
-    expect(jobs()).toEqual({retired: {schedule: {cron: '0 9 * * *'}, run: {model: 'RETIRED_GPT_MODEL', prompt: '#artifact/2026-10-08-instructions'}, enabled: false, timeout: 'PT2M', overlap: 'skip'}, broken: {invalid: true}});
+    expect(jobs()).toEqual({retired: {schedule: {cron: '0 9 * * *'}, run: {model: 'RETIRED_GPT_MODEL', prompt: '2026-10-08-instructions'}, enabled: false, timeout: 'PT2M', overlap: 'skip'}, broken: {invalid: true}});
     const saved = readFileSync(file(), 'utf8');
     for (const comment of ['keep authored cron', 'keep unavailable model', 'keep instructions', 'keep malformed sibling']) expect(saved).toContain(comment);
     expect(saved).not.toContain('keep authored zone');
     write({patch: {retired: {enabled: null, timeout: null, overlap: null}}});
-    expect(jobs()!.retired).toEqual({schedule: {cron: '0 9 * * *'}, run: {model: 'RETIRED_GPT_MODEL', prompt: '#artifact/2026-10-08-instructions'}});
+    expect(jobs()!.retired).toEqual({schedule: {cron: '0 9 * * *'}, run: {model: 'RETIRED_GPT_MODEL', prompt: '2026-10-08-instructions'}});
   });
 
   it('merges nested fields and switches execution and schedule forms with explicit nulls', () => {
     seed(`automations:
   edit:
     schedule: {cron: '0 9 * * *', timezone: UTC}
-    run: {model: RETIRED_GPT_MODEL, prompt: "#artifact/2026-10-08-instructions"}`);
+    run: {model: RETIRED_GPT_MODEL, prompt: "2026-10-08-instructions"}`);
     write({patch: {edit: {schedule: {cron: null, timezone: null, at: '2099-01-01T00:00:00Z'}, run: {model: null, prompt: null, script: 'echo', args: ['literal']}}}});
     expect(jobs()!.edit).toEqual({schedule: {at: '2099-01-01T00:00:00Z'}, run: {script: 'echo', args: ['literal']}});
     write({patch: {edit: {run: {args: null}}}});

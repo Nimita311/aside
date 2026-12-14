@@ -11,6 +11,7 @@ type CalendarStore = Pick<StoreView, 'getWeeklyDates' | 'getWeekEntries' | 'getN
 
 export interface CalendarCountsOptions {
   store: CalendarStore;
+  localAuthority?: string;
   definition?: SourceDefinition;
   query?(request: WebQueryRequest, signal: AbortSignal): Promise<WebQueryResult>;
   filter?: EntityRef | null;
@@ -52,7 +53,7 @@ function emptyDays(from: string, to: string): Map<string, number> {
 
 /** A fixed snapshot of the retained timeline's selection, independent of its rendered pages. */
 export function createCalendarCounts(options: CalendarCountsOptions): CalendarCounts {
-  const store = options.store;
+  const { store, localAuthority } = options;
   const definition = options.definition ? structuredClone(options.definition) : undefined;
   const inputs = {
     filter: options.filter ? { ...options.filter } : null,
@@ -88,7 +89,7 @@ export function createCalendarCounts(options: CalendarCountsOptions): CalendarCo
         const id = entry.meta.created, day = id.slice(0, 10);
         if (seen.has(id)) throw new Error('Calendar activity received duplicate entries.');
         seen.add(id);
-        if (days.has(day) && (!inputs.filter || entryReferences(entry, inputs.filter))
+        if (days.has(day) && (!inputs.filter || entryReferences(entry, inputs.filter, localAuthority))
           && matchesFlowSearch(entry, inputs.search, descriptions.get(id)) && withinTimestampRange(id, inputs.range)
           && withinTimestampRange(id, inputs.additionalRange)) {
           days.set(day, days.get(day)! + 1);

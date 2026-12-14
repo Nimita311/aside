@@ -262,7 +262,7 @@ describe('action recurrence command API', () => {
     expect(planning.every((row: any) => row.occurrence.projected === false)).toBe(true);
     const edited = JSON.parse((await hostGraphQL(host, dir, 'mutate', { document: `mutation($input: UpdateOccurrenceInput!) {
       updateOccurrence(input: $input) { action { id } }
-    }`, variables: { input: { template: templateId, original: originals[0], status: 'CANCELLED' } } })).text);
+    }`, variables: { input: { templateId, original: originals[0], status: 'CANCELLED' } } })).text);
     expect(edited.data.updateOccurrence.action.id).toBe(saved[0]);
   });
 

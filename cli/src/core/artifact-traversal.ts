@@ -15,6 +15,7 @@ export interface ArtifactTraversal {
 export function* artifactReferenceTraversal(
   sources: ArtifactReferenceSource[],
   artifacts: ReadonlyMap<string, Artifact>,
+  localAuthority?: string,
 ): Generator<ArtifactLoad, ArtifactTraversal, ArtifactLoadResult> {
   const all = sources.filter(source => parseArtifactHandle(source.handle)?.filename === undefined);
   const issues: ParseIssue[] = [];
@@ -35,7 +36,7 @@ export function* artifactReferenceTraversal(
     if (!contents.has(ref.id)) {
       contents.add(ref.id);
       const filename = artifactContentFilename(artifact);
-      if (filename !== undefined) yield* load({ id: ref.id, filename }, `#artifact/${ref.id}`);
+      if (filename !== undefined) yield* load({ id: ref.id, filename }, artifactHandle(ref.id));
     }
     if (ref.filename === undefined) return;
     if (checked.has(`${source}\0${handle}`)) return;
@@ -59,7 +60,7 @@ export function* artifactReferenceTraversal(
         if (filename !== undefined) yield* load({ id: own.id, filename }, source.handle);
       }
     }
-    const refs = extractArtifactReferences(source.markdown);
+    const refs = extractArtifactReferences(source.markdown, localAuthority);
     for (const reference of refs) yield* load(reference, source.handle);
   }
   return { sources: all, issues, attachments: Array.from(attachments), availableAttachments: Array.from(availableAttachments) };

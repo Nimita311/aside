@@ -9,6 +9,7 @@ import {createArtifact, handleUpdateArtifact} from '../src/mcp/tools/artifact.js
 import {handleUpdateOccurrence} from '../src/mcp/tools/recurrence.js';
 import {handleUpdateInstance} from '../src/mcp/tools/instance.js';
 import {executeGraphQLWithOwner as executeGraphQL, type MutationRunner, outcome} from './graphql-owner-fixture.js';
+import {hasGraphQLProblems} from '../src/graphql/results.js';
 import {MutationWriteError, trackMutation} from '../src/source/mutation-result.js';
 import * as history from '../src/source/recurrence-history.js';
 import {InstanceSession} from '../src/mcp/instance-session.js';
@@ -188,8 +189,8 @@ describe('confirmed results when a mutation only partly persists', () => {
       original(source, target);
     });
     const marker = partial(await graph('mutation($first: String!, $second: String!) { createArtifact(input: {name: "Files", description: "Files", attachments: [{source: $first}, {source: $second}]}) { error } }', {first, second}), 'createArtifact');
-    expect(marker.changes).toEqual([expect.objectContaining({kind: 'attachment', id: '#artifact/2026-10-02-files/first.txt', effect: 'CREATED'})]);
-    expect(marker.error).toContain('#artifact/2026-10-02-files/second.txt');
+    expect(marker.changes).toEqual([expect.objectContaining({kind: 'attachment', id: 'aside:/artifact/2026-10-02-files/first.txt', effect: 'CREATED'})]);
+    expect(marker.error).toContain('aside:/artifact/2026-10-02-files/second.txt');
     expect(marker.error).toContain('Second import failed');
     expect(readdirSync(dirname(destination))).toEqual(['first.txt']);
     expect([...store.getArtifacts().keys()]).toEqual([]);
@@ -206,7 +207,7 @@ describe('confirmed results when a mutation only partly persists', () => {
       original(path);
     });
     const marker = partial(await graph('mutation($id: ID!) { updateArtifact(id: $id, input: {removeAttachments: ["first.txt", "second.txt"]}) { error } }', {id: artifact.id}), 'updateArtifact');
-    expect(marker.changes).toEqual([expect.objectContaining({kind: 'attachment', id: `#artifact/${artifact.id}/first.txt`, effect: 'REMOVED'})]);
+    expect(marker.changes).toEqual([expect.objectContaining({kind: 'attachment', id: `aside:/artifact/${artifact.id}/first.txt`, effect: 'REMOVED'})]);
     expect(existsSync(destination)).toBe(true);
     expect(store.getArtifact(artifact.id)!.frontMatter.attachments).toEqual(['second.txt']);
   });
@@ -220,7 +221,7 @@ describe('confirmed results when a mutation only partly persists', () => {
 
   it('reports an instance setting write even if publishing its loaded state fails', async () => {
     vi.spyOn((store as any).core, 'upsertInstance').mockImplementationOnce(() => {throw new Error('Readback failed');});
-    const marker = partial(await graph('mutation { updateInstance(input: {body: "Saved instructions"}) { error } }'), 'updateInstance');
+    const marker = partial(await graph('mutation { updateInstance(input: {body: "Saved instructions", settings: {webapp: {}}, automations: {remove: []}}) { error } }'), 'updateInstance');
     expect(marker.changes).toEqual([expect.objectContaining({kind: 'instance', id: 'partial-fixture', effect: 'UPDATED', fields: ['body']})]);
     expect(readFileSync(join(dir, 'aside.md'), 'utf8')).toContain('Saved instructions');
     expect(store.getInstance()!.body).toBe('Saved instructions');
@@ -260,6 +261,8 @@ describe('confirmed results when a mutation only partly persists', () => {
     expect(result.errors).toBeUndefined();
     expect(result.data.capture.entry).toEqual({content: 'Saved before failure'});
     expect(result.data.capture.error).toContain('Failure after saved entry');
+    expect(result.extensions).toMatchObject({complete: true, diagnostics: []});
+    expect(hasGraphQLProblems(result)).toBe(true);
     expect(ownerRefresh).toHaveBeenCalledExactlyOnceWith(store);
     expect(rebuild).toHaveBeenCalledOnce();
     expect(onMutation).toHaveBeenCalledExactlyOnceWith([dir]);
@@ -303,13 +306,16 @@ describe('confirmed results when a mutation only partly persists', () => {
     expect(ownerRefresh).toHaveBeenCalledTimes(2);
     expect(rebuild).toHaveBeenCalledOnce();
     expect(onMutation).toHaveBeenCalledExactlyOnceWith([dir]);
-    expect(result.extensions.mutations).toHaveLength(2);
+    expect(result.extensions.mutations).toMatchObject([
+      {operation: 'capture', responseKey: 'first', error: result.data.first.error},
+      {operation: 'capture', responseKey: 'second', error: null},
+    ]);
   });
 
   it('reports a materialized occurrence ID when its index cannot save', async () => {
     const template = handleCapture(store, {content: 'Context', description: 'Context', actions: [{name: 'Routine', description: 'Routine', recurrence: [{dtstart: '2099-01-01', rrule: 'FREQ=DAILY;COUNT=2'}]}]}, NOW).createdActionIds[0];
     failWrite(join(dir, 'actions', '2026', 'index.yaml'));
-    const result = await graph('mutation($template: ID!) { updateOccurrence(input: {template: $template, original: "2099-01-01", status: DONE}) { error action { id occurrence { projected } } } }', {template});
+    const result = await graph('mutation($template: ID!) { updateOccurrence(input: {templateId: $template, original: "2099-01-01", status: DONE}) { error action { id occurrence { projected } } } }', {template});
     const marker = partial(result, 'updateOccurrence');
     const saved = marker.changes[0];
     expect(saved).toMatchObject({kind: 'action', effect: 'CREATED'});

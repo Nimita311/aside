@@ -21,7 +21,7 @@ describe('reference hover feedback', () => {
   });
 
   it('shares file and smart-element feedback by hover-only handles and clears it for touch', () => {
-    document.body.innerHTML = '<a data-ref-hover="asset:notes.txt">File</a><a data-ref-hover="asset:notes.txt">File in prose</a><a data-ref-hover="date:#date/2026-10-15">Day</a>';
+    document.body.innerHTML = '<a data-ref-hover="asset:notes.txt">File</a><a data-ref-hover="asset:notes.txt">File in prose</a><a data-ref-hover="date:aside:/date/2026-10-15">Day</a>';
     const [file, prose, date] = document.body.children;
     hover(file);
     expect(highlighted()).toEqual([file, prose]);

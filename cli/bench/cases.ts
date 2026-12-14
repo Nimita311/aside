@@ -84,7 +84,7 @@ const catchUpDocument = `query CatchUp($id: ID!) {
   project(id: $id) {
     id name body
     actions(where: {${unfinished}}, limit: 100) { nodes { id name deadline } }
-    entries(limit: 3) { nodes { id content } }
+    entries(limit: 3) { nodes { entry { id content } } }
     artifacts(limit: 100) { nodes { id description } }
     relatedProjects(limit: 100) { nodes { project { id name } } }
   }
@@ -119,7 +119,7 @@ export const CASES: CanonicalCase[] = [
       const p = (await ctx.graph(catchUpDocument, { id: f.focus })).project;
       return { ...idName({ id: p.id, name: p.name }), body: p.body,
         actions: sorted(p.actions.nodes.map((a: any) => actionRow(a))),
-        entries: latest(p.entries.nodes), artifacts: sorted(p.artifacts.nodes.map(artifactRow)),
+        entries: latest(p.entries.nodes.map((row: any) => row.entry)), artifacts: sorted(p.artifacts.nodes.map(artifactRow)),
         related: sorted(p.relatedProjects.nodes.map((relation: any) => idName({ id: relation.project.id, name: relation.project.name }))),
       };
     },

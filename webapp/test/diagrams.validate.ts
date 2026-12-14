@@ -39,7 +39,7 @@ export async function validateDiagrams(): Promise<{ checks: number; failures: st
   ].map(([name, source]) => ({ name, root: mount(fence(source)) }));
   const math = mount(fence('sequenceDiagram\n A->>B: $$x^2 + y^2$$'));
   const bad = mount(fence('flowchart LR\n A --> [broken'));
-  const safe = mount(fence('---\nconfig:\n securityLevel: loose\n htmlLabels: true\n themeCSS: "body { display: none; }"\n---\nflowchart LR\n A["<img src=x onerror=alert(1)>"] --> B["#project/2026-10-04-test"]\n click A "javascript:alert(1)"'));
+  const safe = mount(fence('---\nconfig:\n securityLevel: loose\n htmlLabels: true\n themeCSS: "body { display: none; }"\n---\nflowchart LR\n A["<img src=x onerror=alert(1)>"] --> B["aside:/project/2026-10-04-test"]\n click A "javascript:alert(1)"'));
   const ordinary = mount('```js\nconst mermaid = "plain code";\n```');
   const last = mount(fence('pie title Results\n "Pass": 3\n "Retry": 1'));
   await renderDiagrams(fixtures);

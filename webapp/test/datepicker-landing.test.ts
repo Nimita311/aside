@@ -73,7 +73,7 @@ describe('date picker landing in the application', () => {
     await app.applyView({ filter: null, doc: null, date: { start: '2026-10-03T12:00', end: '2026-10-04T12:00' } });
     expect(app.state.doc).toBeNull();
     expect(location.pathname).toBe('/work/');
-    expect(new URLSearchParams(location.search).get('range')).toBe('#date/2026-10-03T12:00/2026-10-04T12:00');
+    expect(new URLSearchParams(location.search).get('range')).toBe('aside:/date/2026-10-03T12:00/2026-10-04T12:00');
     expect(Array.from(document.querySelectorAll<HTMLElement>('#flow [data-entry-id]')).map(node => node.dataset.entryId)).toEqual(['2026-10-04T10:00', '2026-10-03T17:00']);
     document.querySelectorAll('.is-target').forEach(node => node.classList.remove('is-target'));
     history.replaceState({}, '', '/work/date/2026-10-03');

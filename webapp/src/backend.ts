@@ -1,7 +1,9 @@
 import { UrlDataSource, conditionalHeaders, encodePath, validatorVersion, versionOf } from '../lib/io';
 import { RemoteStore } from '../lib/remote-store';
 import type { DataSnapshot } from '../../cli/src/core/data-snapshot';
-import { instanceUrl } from './route';
+import { instanceUrl, type InspectionTarget } from './route';
+import type { ResourceInspection } from '../../cli/src/core/resource-inspection';
+import { formatResourceUrl } from '../../cli/src/core/resource-url';
 import type { WebQueryRequest, WebQueryResult } from '../../cli/src/core/web-query';
 import type { FileRead } from '../lib/io';
 import { webFetch, connectEvents } from './connection';
@@ -31,6 +33,11 @@ export async function daemonRequest<T>(endpoint: string, body?: unknown): Promis
   const value = await response.json() as T & { error?: string; paths?: string[] };
   if (!response.ok) throw new DaemonRequestError([value.error ?? `Aside request failed (${response.status}).`, ...(value.paths ?? [])].join('\n'), response.status);
   return value;
+}
+
+export function inspectResource(instance: string, target: InspectionTarget): Promise<ResourceInspection> {
+  const query = new URLSearchParams({ url: formatResourceUrl({ target }) });
+  return daemonRequest<ResourceInspection>(`instances/${encodeURIComponent(instance)}/resource?${query}`);
 }
 
 // Parsed data comes from the daemon core. Raw file URLs are used only for

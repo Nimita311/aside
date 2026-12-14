@@ -22,4 +22,4 @@ flowchart LR
   Source[Keep the source] --> Explain[Explain the failure] --> Retry[Offer a retry]
 ```
 
-The full set of valid examples is #artifact/2026-10-12-diagrams.
+The full set of valid examples is aside:/artifact/2026-10-12-diagrams.

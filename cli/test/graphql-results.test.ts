@@ -14,13 +14,13 @@ describe('agent-readable GraphQL mutation results', () => {
   it('consolidates durable changes, failed steps, and recovery without public structured error types', () => {
     const partial = result({status: 'PARTIAL', changes: [
       {kind: 'project', id: 'project', effect: 'CREATED', path: '/data/project.md'},
-      {kind: 'attachment', id: '#artifact/files/old.txt', effect: 'REMOVED', path: '/data/old.txt'},
+      {kind: 'attachment', id: 'aside:/artifact/files/old.txt', effect: 'REMOVED', path: '/data/old.txt'},
     ], failures: [{kind: 'index', id: 'project', fields: ['description'], path: '/data/index.yaml', message: 'Permission denied'}], recovery: 'Read the saved project and repair its description index.'});
     expect(isFullMutationFailure(partial)).toBe(false);
     const error = summarizeMutationError(partial, {message: 'Permission denied'})!;
     expect(error).toContain('Partial failure');
     expect(error).toContain('Created project "project" (/data/project.md)');
-    expect(error).toContain('Removed attachment "#artifact/files/old.txt" (/data/old.txt)');
+    expect(error).toContain('Removed attachment "aside:/artifact/files/old.txt" (/data/old.txt)');
     expect(error).toContain('index "project" [description] (/data/index.yaml): Permission denied');
     expect(error).toContain('Read the saved project');
     expect(error.match(/Permission denied/g)).toHaveLength(1);
@@ -71,7 +71,7 @@ describe('agent-readable GraphQL mutation results', () => {
   });
 
   it('finds an attachment-only artifact owner without fabricating an artifact record', () => {
-    const partial = result({status: 'PARTIAL', changes: [{kind: 'attachment', id: '#artifact/2026-10-02-files/first.txt', effect: 'CREATED'}]});
+    const partial = result({status: 'PARTIAL', changes: [{kind: 'attachment', id: 'aside:/artifact/2026-10-02-files/first.txt', effect: 'CREATED'}]});
     expect(deriveMutationPayloadIds('artifact', undefined, partial).id).toBe('2026-10-02-files');
     expect(deriveMutationPayloadIds('artifact', 'existing-artifact', partial).id).toBe('existing-artifact');
   });

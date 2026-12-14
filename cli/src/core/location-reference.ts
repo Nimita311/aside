@@ -1,11 +1,11 @@
-import { maskUriTokens, unescapeMarkdown, withoutCode } from './markdown.js';
+import { blockHtmlStart, maskUriTokens, unescapeMarkdown, withoutCode } from './markdown.js';
 
 export interface LocationReference {
   geo?: { latitude: number; longitude: number; altitude?: number; uncertainty?: number };
   postal?: string[];
 }
 
-const PREFIX = '#location/?';
+const PREFIX = 'aside:/location/?';
 const NUMBER = '-?\\d+(?:\\.\\d+)?';
 // RFC 5870's supported WGS-84 subset: coordinates, optional altitude, then
 // optional CRS and uncertainty, in that order. Unknown parameters stay literal.
@@ -75,7 +75,7 @@ export function parseLocationHandle(handle: string): LocationReference | null {
   return reference.geo || reference.postal ? reference : null;
 }
 
-export const LOCATION_HANDLE_RULE = 'location must be a complete bare #location/? handle with geo or postal, without a Markdown label.';
+export const LOCATION_HANDLE_RULE = 'location must be a complete bare aside:/location/? URL with geo or postal, without a Markdown label.';
 
 export function assertLocationHandle(value: unknown): asserts value is string {
   if (typeof value !== 'string' || !parseLocationHandle(value)) throw new Error(LOCATION_HANDLE_RULE);
@@ -121,7 +121,7 @@ export function locationDisplay(reference: LocationReference): string {
   return reference.geo ? `${decimal(reference.geo.latitude)}, ${decimal(reference.geo.longitude)}` : '';
 }
 
-const INLINE = /(?<![\p{L}\p{N}\p{M}_/\\])#location\/\?[^\s<>()[\]{}"'`]+/gu;
+const INLINE = /(?<![\p{L}\p{N}\p{M}_/\\])aside:\/location\/\?[^\s<>()[\]{}"'`]+/gu;
 
 /** Scan prose positions; callers exclude Markdown code and link text separately. */
 export function locationMentions(prose: string): Array<{ ref: LocationReference; index: number; length: number; handle: string }> {
@@ -241,10 +241,6 @@ function decodeHtmlAttribute(value: string): string {
   });
 }
 
-// These CommonMark HTML blocks retain literal body text until a blank line.
-// In particular, [label]: destination inside a div is text, not a definition.
-const BLOCK_HTML = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[\s/>]|$)/i;
-
 function locationSource(markdown: string): { source: string; rawHtml: Uint8Array } {
   const rawLines: Array<[number, number]> = [];
   let offset = 0, htmlBlock = false, blockQuote = 0;
@@ -253,7 +249,7 @@ function locationSource(markdown: string): { source: string; rawHtml: Uint8Array
     const depth = (quote.match(/>/g) ?? []).length;
     const content = line.slice(quote.length);
     if (depth < blockQuote || !content.trim()) htmlBlock = false;
-    if (!htmlBlock && BLOCK_HTML.test(content)) { htmlBlock = true; blockQuote = depth; }
+    if (!htmlBlock && blockHtmlStart.test(content)) { htmlBlock = true; blockQuote = depth; }
     if (htmlBlock) rawLines.push([offset, offset + content.length]);
     offset += content.length + 1;
     // Reference definitions inside blockquotes use the quote's own Markdown
@@ -278,7 +274,7 @@ function locationReferenceText(markdown: string): { destinations: string[]; pros
       const closing = source.indexOf('-->', start + 4), end = closing < 0 ? source.length : closing + 3;
       mask(start, end); start = end - 1; continue;
     }
-    const opening = /^<\/?([A-Za-z][\w-]*)\b/.exec(source.slice(start));
+    const opening = /^<\/?([A-Za-z][\w-]*)(?=[\s/>])/.exec(source.slice(start));
     if (!opening) continue;
     let end = start + opening[0].length, quote = '';
     for (; end < source.length; end++) {

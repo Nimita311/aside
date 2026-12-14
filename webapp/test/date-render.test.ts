@@ -20,17 +20,17 @@ function mount(content: string, opts = options()) {
 
 describe('bare date smart elements', () => {
   it('preserves complete named-zone candidates when a Markdown reference definition has the same name', () => {
-    const handle = '#date/2026-10-15T09:30[Asia/Tokyo]';
-    const card = mount(`Meet (${handle}). Invalid #date/2026-10-15T09:30[Mars/Olympus].\n\n[Asia/Tokyo]: https://example.com\n[Mars/Olympus]: https://example.com\n`);
+    const handle = 'aside:/date/2026-10-15T09:30[Asia/Tokyo]';
+    const card = mount(`Meet (${handle}). Invalid aside:/date/2026-10-15T09:30[Mars/Olympus].\n\n[Asia/Tokyo]: https://example.com\n[Mars/Olympus]: https://example.com\n`);
     expect(card.querySelectorAll('.inline-tag-date')).toHaveLength(1);
     expect(card.querySelector<HTMLAnchorElement>('.inline-tag-date')?.dataset.dateHandle).toBe(handle);
     expect(card.querySelector('.inline-tag-date time')?.textContent).toBe('Oct 14, 2026, 17:30');
-    expect(card.textContent).toContain('#date/2026-10-15T09:30[Mars/Olympus]');
+    expect(card.textContent).toContain('aside:/date/2026-10-15T09:30[Mars/Olympus]');
     expect(card.querySelector('a[href="https://example.com"]')).toBeNull();
   });
   it('renders natural prose and all ISO value kinds with original hover values and native routes', () => {
     const opts = options(); opts.activeFilter = { type: 'project', id: '2026-10-04-work' };
-    const card = mount('Meet on Thursday morning (#date/2026-10-15T09:30). Due #date/2026-10-15. Trip #date/2026-10-15/2026-10-18. Call #date/2026-10-15T01:30:12.125+09:00.', opts);
+    const card = mount('Meet on Thursday morning (aside:/date/2026-10-15T09:30). Due aside:/date/2026-10-15. Trip aside:/date/2026-10-15/2026-10-18. Call aside:/date/2026-10-15T01:30:12.125+09:00.', opts);
     const chips = [...card.querySelectorAll<HTMLAnchorElement>('a.inline-tag-date')];
     expect(chips).toHaveLength(4);
     expect(chips.map(chip => chip.querySelector('time')!.textContent)).toEqual([
@@ -55,17 +55,17 @@ describe('bare date smart elements', () => {
     expect(opts.onDateClick).toHaveBeenCalledTimes(1);
   });
 
-  it('leaves code, escaped hashes, labeled links, and invalid date candidates ordinary', () => {
-    const handle = '#date/2026-10-15';
-    const card = mount(`\`${handle}\`\n\n\`\`\`md\n${handle}\n\`\`\`\n\n\\${handle} &#35;date/2026-10-15 [Thursday](${handle}) [${handle}](https://example.com) #date/2026-02-31 #date/2026-10-15bad`);
-    expect(card.querySelectorAll('.inline-tag-date')).toHaveLength(0);
-    expect(card.querySelector('a[href="#date/2026-10-15"]')?.textContent).toBe('Thursday');
+  it('preserves labels and leaves code, escaped candidates, and invalid URLs ordinary', () => {
+    const handle = 'aside:/date/2026-10-15';
+    const card = mount(`\`${handle}\`\n\n\`\`\`md\n${handle}\n\`\`\`\n\n\\${handle} &#35;date/2026-10-15 [Thursday](${handle}) [${handle}](https://example.com) aside:/date/2026-02-31 aside:/date/2026-10-15bad`);
+    expect(card.querySelectorAll('.inline-tag-date')).toHaveLength(1);
+    expect(card.querySelector('a[href="/work/date/2026-10-15"] .tag-text')?.textContent).toBe('Thursday');
     expect(card.querySelector('code')?.textContent).toBe(handle);
   });
 
   it('renders supporting Markdown and updates times in place without changing saved values or focus', () => {
     const opts = options();
-    const reader = renderAssetDetail('assets/plan.md', { kind: 'markdown', text: 'Meet Thursday (#date/2026-10-15T16:30:12Z).' }, opts, []);
+    const reader = renderAssetDetail('assets/plan.md', { kind: 'markdown', text: 'Meet Thursday (aside:/date/2026-10-15T16:30:12Z).' }, opts, []);
     document.body.append(reader);
     const chip = reader.querySelector<HTMLAnchorElement>('.inline-tag-date')!;
     const label = chip.querySelector('time')!;
@@ -74,13 +74,13 @@ describe('bare date smart elements', () => {
     expect(chip.querySelector('time')).toBe(label);
     expect(label.textContent).toBe('Oct 15, 2026, 9:30 AM');
     expect(document.activeElement).toBe(chip);
-    expect(chip.dataset.dateHandle).toBe('#date/2026-10-15T16:30:12Z');
+    expect(chip.dataset.dateHandle).toBe('aside:/date/2026-10-15T16:30:12Z');
     expect(label.getAttribute('datetime')).toBe('2026-10-15T16:30:12Z');
   });
 
   it('renders named zones as local clocks while retaining zone names in hover, copy handles, and native routes', () => {
     const opts = options();
-    const handle = '#date/2026-10-15T09:30[Asia/Tokyo]';
+    const handle = 'aside:/date/2026-10-15T09:30[Asia/Tokyo]';
     const interval = `${handle}/2026-10-15T10:30[Asia/Tokyo]`;
     const card = mount(`Meet (${handle}). Window ${interval}.`, opts);
     const chips = [...card.querySelectorAll<HTMLAnchorElement>('.inline-tag-date')];
@@ -100,21 +100,21 @@ describe('bare date smart elements', () => {
 
   it('copies visible chips back to their exact ISO Markdown handles', async () => {
     await loadApp('state'); // Register the application's copy handler.
-    const card = mount('Meet on Thursday morning (#date/2026-10-15T09:30[America/Los_Angeles]).');
+    const card = mount('Meet on Thursday morning (aside:/date/2026-10-15T09:30[America/Los_Angeles]).');
     const paragraph = card.querySelector('.rendered-content')!;
     const range = document.createRange(); range.selectNodeContents(paragraph);
     const selection = window.getSelection()!; selection.removeAllRanges(); selection.addRange(range);
     const event = new Event('copy', { bubbles: true, cancelable: true });
     const setData = vi.fn(); Object.defineProperty(event, 'clipboardData', { value: { setData } });
     document.dispatchEvent(event);
-    expect(setData).toHaveBeenCalledWith('text/plain', 'Meet on Thursday morning (#date/2026-10-15T09:30[America/Los_Angeles]).\n');
+    expect(setData).toHaveBeenCalledWith('text/plain', 'Meet on Thursday morning (aside:/date/2026-10-15T09:30[America/Los_Angeles]).\n');
     expect(event.defaultPrevented).toBe(true);
     const label = card.querySelector('.inline-tag-date time')!;
     range.selectNodeContents(label); selection.removeAllRanges(); selection.addRange(range);
     const chipCopy = new Event('copy', { bubbles: true, cancelable: true });
     Object.defineProperty(chipCopy, 'clipboardData', { value: { setData } });
     setData.mockClear(); document.dispatchEvent(chipCopy);
-    expect(setData).toHaveBeenCalledWith('text/plain', '#date/2026-10-15T09:30[America/Los_Angeles]');
+    expect(setData).toHaveBeenCalledWith('text/plain', 'aside:/date/2026-10-15T09:30[America/Los_Angeles]');
     expect(chipCopy.defaultPrevented).toBe(true);
     range.setStart(label.firstChild!, 0); range.setEnd(label.firstChild!, 4);
     selection.removeAllRanges(); selection.addRange(range);

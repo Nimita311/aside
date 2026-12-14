@@ -213,11 +213,11 @@ describe('search lifecycle and shipping artifacts', () => {
       const draft = join(root, 'draft.md'); writeFileSync(draft, badText);
       await cli(['artifact', 'create', '--dir', data, '--name', 'Slow target', '--description', 'Slow target', '--body-file', draft]);
       const normal = await cli(['artifact', 'query', '--dir', data, '--search', '(?<=Slow )target']);
-      expect(normal.stdout).toContain('#artifact/');
+      expect(normal.stdout).toContain('aside:/artifact/');
       const started = Date.now();
       await expect(cli(['artifact', 'query', '--dir', data, '--search', catastrophic])).rejects.toThrow(/timed out after 2 seconds/);
       expect(Date.now() - started).toBeGreaterThanOrEqual(1900);
-      expect((await cli(['artifact', 'query', '--dir', data, '--search', 'Slow target'])).stdout).toContain('#artifact/');
+      expect((await cli(['artifact', 'query', '--dir', data, '--search', 'Slow target'])).stdout).toContain('aside:/artifact/');
     } finally { await cli(['daemon', 'stop']).catch(() => {}); }
   }, 15_000);
 });

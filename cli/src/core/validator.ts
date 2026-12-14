@@ -1,4 +1,5 @@
-import { assertRecurrence, assertOccurrence, recurrenceIssues } from './recurrence.js';
+import { assertRecurrence, assertOccurrence, projectionId, recurrenceIssues, resolveProjection } from './recurrence.js';
+import { resultProjectReferences, type AutomationDeclarations } from './automation.js';
 import { existsSync } from 'node:fs';
 import { isWallMinute, schedulingIssues } from './scheduling.js';
 import { assertLocationHandle } from './location-reference.js';
@@ -15,14 +16,17 @@ import type {
   WeeklyValue,
 } from './types.js';
 import { extractEntryBlocks, parseEntryBlock } from './parser.js';
-import { isAsideDir, MANIFEST_FILE, readManifestResult } from './instance.js';
+import { isAsideDir, MANIFEST_FILE, readInstanceRecordResult, readManifestResult } from './instance.js';
 import { readInstanceData } from './reader.js';
 import type { InstanceFile, InstanceData } from './reader.js';
 import { assertArtifactId, assertAttachmentFilename, artifactHandle, artifactAttachmentRelativePath, parseArtifactHandle, collectArtifactReferenceSources, listArtifactAttachments } from './artifact.js';
 import { readReferenceRoots } from './attachment-metadata.js';
-import { extractContentReferences } from './content-reference.js';
+import { contentReferenceHandle, extractContentReferences } from './content-reference.js';
+import { formatResourceUrl, isLocalResourceUrl, markdownResourceUrls, type ResourceTarget } from './resource-url.js';
+import { checkoutInfo } from './worktree.js';
 import { contentAttachmentPath } from './content-attachment.js';
 import { weekFilePath } from './record-reference.js';
+import { parseRegions } from './regions.js';
 import { errorMessage } from './error.js';
 
 // The validator reads the instance through the same `readInstanceData` the MCP
@@ -162,7 +166,7 @@ function checkReferencedExist(allEntries: Entry[], ids: Set<string>, key: 'proje
   const missing: string[] = [];
   for (const entry of allEntries) {
     for (const id of entry.meta[key] || []) {
-      if (!ids.has(id)) missing.push(`${weekFilePath(entry.weekFile)}: #entry/${entry.meta.created} references missing ${key === 'projects' ? 'project' : 'action'} ${id}`);
+      if (!ids.has(id)) missing.push(`${weekFilePath(entry.weekFile)}: ${formatResourceUrl({target: {kind: 'entry', id: entry.meta.created}})} references missing ${key === 'projects' ? 'project' : 'action'} ${id}`);
     }
   }
   return { name: `Referenced ${key} have files`, passed: missing.length === 0, details: [...new Set(missing)] };
@@ -318,16 +322,21 @@ function checkArtifactAttachments(dataDir: string, files: ArtFile[]): CheckResul
 // Every record that authors Markdown, with the file that holds it.
 function recordSources(data: InstanceData): { handle: string; markdown: string; path: string }[] {
   return [
-    ...data.weeks.flatMap(week => week.value.entries.map(entry => ({ handle: `#entry/${entry.meta.created}`, markdown: entry.content, path: week.relPath }))),
+    ...data.weeks.flatMap(week => week.value.entries.map(entry => ({ handle: formatResourceUrl({target: {kind: 'entry', id: entry.meta.created}}), markdown: entry.content, path: week.relPath }))),
     ...(['project', 'action', 'artifact'] as const).flatMap(kind =>
-      data[`${kind}s`].map(file => ({ handle: `#${kind}/${file.id}`, markdown: file.value.body, path: file.relPath }))),
+      data[`${kind}s`].map(file => ({ handle: formatResourceUrl({target: {kind, id: file.id}}), markdown: file.value.body, path: file.relPath }))),
   ];
+}
+
+function referenceAuthority(dataDir: string): string | undefined {
+  const checkout = checkoutInfo(dataDir);
+  if (!checkout.error && !checkout.worktree?.linked) return readManifestResult(dataDir).value.id;
 }
 
 function checkArtifactReferences(dataDir: string, data: InstanceData): CheckResult {
   const sources = recordSources(data);
   const artifacts = new Map(data.artifacts.map((f) => [f.id, f.value]));
-  const { issues } = collectArtifactReferenceSources(dataDir, sources, artifacts);
+  const { issues } = collectArtifactReferenceSources(dataDir, sources, artifacts, undefined, referenceAuthority(dataDir));
   const paths = new Map(sources.map(source => [source.handle, source.path]));
   return {
     name: 'Artifact references and content files exist',
@@ -388,8 +397,16 @@ function checkWeeklyFrontMatterConsistency(weeks: WeekFile[]): CheckResult {
 // records/indexed regular attachments. Metadata relations have separate checks.
 function checkInlineMentions(dataDir: string, data: InstanceData): CheckResult {
   const issues: string[] = [];
-  const sources = recordSources(data);
+  const instance = readInstanceRecordResult(dataDir).value;
+  const sources = [...recordSources(data), {handle: 'aside:/', markdown: instance.body, path: MANIFEST_FILE}];
   const targets = new Map(sources.map(source => [source.handle, source.path]));
+  const regions = new Map<string, Set<string>>();
+  for (const source of sources) {
+    if (source.handle === 'aside:/') continue;
+    const parsed = parseRegions(source.markdown);
+    for (const error of parsed.errors) issues.push(`${source.path}: ${source.handle} ${error}`);
+    if (parsed.regions.length) regions.set(source.handle, new Set(parsed.regions.map(region => region.id)));
+  }
   for (const artifact of data.artifacts) {
     for (const filename of [...new Set(artifact.value.frontMatter.attachments ?? [])].sort()) {
       let handle: string;
@@ -402,11 +419,47 @@ function checkInlineMentions(dataDir: string, data: InstanceData): CheckResult {
   }
   const seen = new Set<string>();
   const roots = readReferenceRoots(dataDir);
+  const localAuthority = referenceAuthority(dataDir);
+  const actions = new Map(data.actions.map(file => [file.id, file.value]));
+  const projects = new Map(data.projects.map(file => [file.id, file.value]));
+  const savedOccurrences = new Map(data.actions.flatMap(file => file.value.frontMatter.occurrence
+    ? [[projectionId(file.value.frontMatter.occurrence), file.value] as const] : []));
+  const occurrence = (id: string) => savedOccurrences.get(id) ?? resolveProjection(actions, id);
+  const resourceExists = (target: ResourceTarget): boolean => {
+    if (target.kind === 'automation') {
+      const jobs = target.projectId === undefined ? instance.manifest.automations : projects.get(target.projectId)?.frontMatter.automations;
+      return Object.hasOwn(jobs ?? {}, target.name);
+    }
+    if (target.kind === 'delegation') {
+      const owner = target.original === undefined ? actions.get(target.actionId)
+        : occurrence(projectionId({template: target.actionId, original: target.original}));
+      return owner?.frontMatter.delegation !== undefined;
+    }
+    return true;
+  };
   for (const source of sources) {
-    for (const reference of extractContentReferences(source.markdown, source.path, roots)) {
+    for (const url of markdownResourceUrls(source.markdown)) {
+      if (!isLocalResourceUrl(url, localAuthority)) continue;
+      if (url.region !== undefined) {
+        const target = url.target;
+        const found = target.kind === 'occurrence'
+          ? parseRegions(occurrence(projectionId({template: target.templateId, original: target.original}))?.body ?? '')
+            .regions.some(region => region.id === url.region)
+          : regions.get(formatResourceUrl({target}))?.has(url.region);
+        if (!found) {
+          const issue = `${source.path}: ${source.handle} references missing region ${formatResourceUrl({target, region: url.region})}`;
+          if (!seen.has(issue)) { seen.add(issue); issues.push(issue); }
+        }
+      }
+      if (resourceExists(url.target)) continue;
+      const issue = `${source.path}: ${source.handle} references missing ${url.target.kind} ${formatResourceUrl({target: url.target})}`;
+      if (!seen.has(issue)) { seen.add(issue); issues.push(issue); }
+    }
+    for (const reference of extractContentReferences(source.markdown, source.path, roots, undefined, {localAuthority})) {
+      if (reference.occurrence && occurrence(reference.id)) continue;
       let handle: string;
       try {
-        handle = reference.kind === 'artifact' ? artifactHandle(reference.id, reference.filename) : `#${reference.kind}/${reference.id}`;
+        handle = reference.kind === 'artifact' ? artifactHandle(reference.id, reference.filename) : contentReferenceHandle(reference);
       } catch (error) {
         const issue = `${source.path}: invalid ${reference.kind} reference ${reference.id}: ${(error as Error).message}`;
         if (!seen.has(issue)) { seen.add(issue); issues.push(issue); }
@@ -419,6 +472,18 @@ function checkInlineMentions(dataDir: string, data: InstanceData): CheckResult {
     }
   }
   return { name: 'Inline mentions reference existing entities', passed: issues.length === 0, details: issues };
+}
+
+function checkResultProjects(automations: AutomationDeclarations | undefined, projects: ProjFile[], projectIds: Set<string>): CheckResult {
+  const details: string[] = [];
+  function check(path: string, jobs?: AutomationDeclarations) {
+    for (const {field, id} of resultProjectReferences(jobs)) {
+      if (!projectIds.has(id)) details.push(`${path}: ${field} references missing project ${id}`);
+    }
+  }
+  check(MANIFEST_FILE, automations);
+  for (const file of projects) check(file.relPath, file.value.frontMatter.automations);
+  return { name: 'Automation result projects exist', passed: !details.length, details };
 }
 
 // Both related_projects checks read the parsed front matter, not the raw text,
@@ -528,7 +593,7 @@ function checkParseIssues(data: InstanceData): CheckResult[] {
 // to isAsideDir for "is this an instance?" — the single definition shared with
 // discovery, resolution, and selectInstance — then additionally reports any parse
 // issues, so identity and data-health never disagree.
-function checkManifest(dataDir: string): { check: CheckResult; isInstance: boolean } {
+function checkManifest(dataDir: string): { check: CheckResult; isInstance: boolean; automations?: AutomationDeclarations } {
   const name = 'Instance has an aside.md manifest';
   const result = readManifestResult(dataDir);
   const readErrors = result.issues.filter(issue => issue.code === 'read_error');
@@ -538,7 +603,7 @@ function checkManifest(dataDir: string): { check: CheckResult; isInstance: boole
     return { isInstance: false, check: { name, passed: false, details: [detail] } };
   }
   const issues = result.issues;
-  return { isInstance: true, check: { name, passed: issues.length === 0, details: issues.map((i) => i.message) } };
+  return { isInstance: true, automations: result.value.automations, check: { name, passed: issues.length === 0, details: issues.map((i) => i.message) } };
 }
 
 // --- Public API ---
@@ -610,6 +675,7 @@ export function validate(dataDir: string): ValidationResult {
     checkEntriesInCorrectWeek(weeks),
     checkWeeklyFrontMatterConsistency(weeks),
     checkInlineMentions(dataDir, data),
+    checkResultProjects(manifest.automations, projects, projectIds),
     checkRelatedProjects(projects, projectIds),
     checkNoSelfReferences(projects),
     ...checkParseIssues(data),

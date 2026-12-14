@@ -13,7 +13,7 @@ function options(now = '2026-10-04T09:59'): RenderOptions {
     ? actionMarks({ name: 'Publish website', created: stamp, scheduled: '2026-10-04T09:30', deadline: '2026-10-04T10:00' }, opts.nowDate) : [];
   return opts;
 }
-function mount(opts: RenderOptions, content = `[**Earlier** note](#entry/${stamp}) #project/${project} [Authored **next step**](#action/${action})`): HTMLElement {
+function mount(opts: RenderOptions, content = `[**Earlier** note](aside:/entry/${stamp}) aside:/project/${project} [Authored **next step**](aside:/action/${action})`): HTMLElement {
   const host = document.body.appendChild(document.createElement('main'));
   return renderEntry({ meta: { created: stamp, projects: [project], actions: [action] }, weekFile: '2026-09-28', content }, opts, host);
 }
@@ -65,7 +65,7 @@ describe('reference type and lifecycle descriptions', () => {
     { marks: ['cancelled'], expected: 'Action; cancelled' },
     { marks: ['overdue', 'backlog'], expected: 'Action; deadline overdue; unscheduled' },
   ])('exposes action lifecycle marks $marks', ({ marks, expected }) => {
-    const opts = options(); opts.refMarks = () => [...marks]; const card = mount(opts, `#action/${action}`);
+    const opts = options(); opts.refMarks = () => [...marks]; const card = mount(opts, `aside:/action/${action}`);
     const chip = card.querySelector<HTMLElement>('a.inline-tag-action')!;
     expect(description(chip).textContent).toBe(expected);
   });
@@ -79,7 +79,7 @@ describe('reference forms', () => {
     opts.resolveArtifactName = () => 'Checklist';
     opts.artifactHref = id => `/work/artifact/${id}`;
     opts.onArtifactClick = openArtifact;
-    const card = mount(opts, `[**Program**](#project/${project}) [*Document*](#artifact/${artifact}) #artifact/${artifact} [**Notes**](../../assets/notes.md) #date/2026-10-04 #location/?postal=Office/`);
+    const card = mount(opts, `[**Program**](aside:/project/${project}) [*Document*](aside:/artifact/${artifact}) aside:/artifact/${artifact} [**Notes**](../../assets/notes.md) aside:/date/2026-10-04 aside:/location/?postal=Office/`);
     const prose = card.querySelector('.rendered-content')!;
     expect(prose.querySelector('.tag')).toBeNull();
     expect(card.querySelectorAll('.entry-tag-row .tag')).toHaveLength(2);
@@ -94,10 +94,10 @@ describe('reference forms', () => {
     expect(document.querySelector('.tag-text em')?.textContent).toBe('Document');
     expect(file.querySelector('.tag-text strong')?.textContent).toBe('Notes');
     expect(Array.from(prose.querySelectorAll<HTMLAnchorElement>('.inline-tag-artifact'), link => link.dataset.refHover)).toEqual([
-      `artifact:#artifact/${artifact}`, `artifact:#artifact/${artifact}`,
+      `artifact:aside:/artifact/${artifact}`, `artifact:aside:/artifact/${artifact}`,
     ]);
     expect(file.dataset.refHover).toBe('asset:assets/notes.md');
-    expect(prose.querySelector<HTMLElement>('.inline-tag-date')?.dataset.refHover).toBe('date:#date/2026-10-04');
+    expect(prose.querySelector<HTMLElement>('.inline-tag-date')?.dataset.refHover).toBe('date:aside:/date/2026-10-04');
     const postal = prose.querySelector<HTMLElement>('.inline-tag-location')!;
     expect(postal.tagName).toBe('SPAN');
     expect(postal.hasAttribute('href')).toBe(false);

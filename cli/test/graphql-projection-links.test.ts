@@ -81,7 +81,7 @@ describe('links on lazily resolved action projections', () => {
       ${warm()}
     }`);
     expectLinks(data.action);
-    expect(data.warm.backlinks.nodes).toEqual([{handle: `#action/${template}`}]);
-    expect(data.warm.attachments[0].backlinks.nodes).toEqual([{handle: `#action/${template}`}]);
+    expect(data.warm.backlinks.nodes).toEqual([{handle: `aside:/action/${template}`}]);
+    expect(data.warm.attachments[0].backlinks.nodes).toEqual([{handle: `aside:/action/${template}`}]);
   });
 });

@@ -60,17 +60,17 @@ describe('artifact validation', () => {
     artifact(GUIDE, '', ['brief.pdf']);
     index([PLAN, GUIDE]);
     write(`artifacts/2026/${GUIDE}/brief.pdf`, new Uint8Array([0, 255, 128, 10]));
-    entry(`Plan: #artifact/${PLAN}. Brief: [Read](#artifact/${GUIDE}).`);
+    entry(`Plan: aside:/artifact/${PLAN}. Brief: [Read](aside:/artifact/${GUIDE}).`);
     expect(validate(dir).passed).toBe(true);
     expect(validate(relative(process.cwd(), dir))).toEqual(validate(dir));
   });
 
   it('validates referenced attachment targets without parsing their contents', () => {
-    artifact(PLAN, `[Guide](#artifact/${GUIDE}/guide.md)`, ['appendix.MARKDOWN']);
+    artifact(PLAN, `[Guide](aside:/artifact/${GUIDE}/guide.md)`, ['appendix.MARKDOWN']);
     artifact(GUIDE, '', ['guide.md']);
     index([PLAN, GUIDE]);
-    write(`artifacts/2026/${GUIDE}/guide.md`, `[Appendix](#artifact/${PLAN}/appendix.MARKDOWN)`);
-    write(`artifacts/2026/${PLAN}/appendix.MARKDOWN`, `[Back](#artifact/${GUIDE}/guide.md)\n#artifact/${GUIDE}/missing.png`);
+    write(`artifacts/2026/${GUIDE}/guide.md`, `[Appendix](aside:/artifact/${PLAN}/appendix.MARKDOWN)`);
+    write(`artifacts/2026/${PLAN}/appendix.MARKDOWN`, `[Back](aside:/artifact/${GUIDE}/guide.md)\naside:/artifact/${GUIDE}/missing.png`);
     const result = check('Artifact references and content files exist');
     expect(result.passed).toBe(true);
     expect(result.details).toEqual([]);
@@ -78,18 +78,18 @@ describe('artifact validation', () => {
 
   it('validates inline references in entries, projects, actions, and artifacts', () => {
     const ghost = '2026-10-02-missing';
-    artifact(PLAN, `#artifact/${ghost}`);
+    artifact(PLAN, `aside:/artifact/${ghost}`);
     index([PLAN]);
-    entry(`#artifact/${ghost}`);
-    write('projects/2026/2026-10-02-review.md', `---\nname: Review\ncreated: 2026-10-02T10:00\n---\n#artifact/${ghost}`);
-    write('actions/2026/2026-10-02-review.md', `---\nname: Review\ncreated: 2026-10-02T10:00\n---\n#artifact/${ghost}`);
+    entry(`aside:/artifact/${ghost}`);
+    write('projects/2026/2026-10-02-review.md', `---\nname: Review\ncreated: 2026-10-02T10:00\n---\naside:/artifact/${ghost}`);
+    write('actions/2026/2026-10-02-review.md', `---\nname: Review\ncreated: 2026-10-02T10:00\n---\naside:/artifact/${ghost}`);
     const result = check('Artifact references and content files exist');
     expect(result.passed).toBe(false);
     expect(result.details).toHaveLength(4);
   });
 
   it('checks an attachment filename exactly and requires a regular file', () => {
-    artifact(PLAN, `![Image](#artifact/${PLAN}/desktop.png)\n#artifact/${PLAN}/directory.pdf`);
+    artifact(PLAN, `![Image](aside:/artifact/${PLAN}/desktop.png)\naside:/artifact/${PLAN}/directory.pdf`);
     index([PLAN]);
     write(`artifacts/2026/${PLAN}/desktop.jpg`, 'image');
     mkdirSync(join(dir, 'artifacts', '2026', PLAN, 'directory.pdf'));
@@ -100,7 +100,7 @@ describe('artifact validation', () => {
   });
 
   it('reports malformed references without resolving paths outside storage', () => {
-    artifact(PLAN, `#artifact/../escape.png\n#artifact/${PLAN}/nested/image.png`);
+    artifact(PLAN, `aside:/artifact/../escape.png\naside:/artifact/${PLAN}/nested/image.png`);
     index([PLAN]);
     const result = check('Artifact references and content files exist');
     expect(result.passed).toBe(false);
@@ -108,16 +108,16 @@ describe('artifact validation', () => {
   });
 
   it('keeps code handles literal and allows raw file links', () => {
-    artifact(PLAN, '`#artifact/2026-10-02-missing`\n\n```md\n#artifact/../missing\n```\n\n[Raw](assets/2026/missing.pdf)');
+    artifact(PLAN, '`aside:/artifact/2026-10-02-missing`\n\n```md\naside:/artifact/../missing\n```\n\n[Raw](assets/2026/missing.pdf)');
     index([PLAN]);
     expect(validate(dir).passed).toBe(true);
   });
 
   it('leaves all indexed attachment contents outside reference validation', () => {
-    artifact(PLAN, `![Desktop](#artifact/${PLAN}/desktop.png)`, ['desktop.png', 'ignored.md']);
+    artifact(PLAN, `![Desktop](aside:/artifact/${PLAN}/desktop.png)`, ['desktop.png', 'ignored.md']);
     index([PLAN]);
     write(`artifacts/2026/${PLAN}/desktop.png`, new Uint8Array([255, 128]));
-    write(`artifacts/2026/${PLAN}/ignored.md`, '#artifact/2026-10-02-missing');
+    write(`artifacts/2026/${PLAN}/ignored.md`, 'aside:/artifact/2026-10-02-missing');
     const validation = validate(dir);
     expect(validation.passed).toBe(true);
     expect(validation.checks.find(check => check.name === 'Inline mentions reference existing entities')?.details).toEqual([]);
@@ -150,7 +150,7 @@ describe('artifact validation', () => {
   it('validates implicit content presence without inspecting references inside it', () => {
     artifact(PLAN, '', ['guide.md']);
     index([PLAN]);
-    write(`artifacts/2026/${PLAN}/guide.md`, '#artifact/2026-10-02-missing');
+    write(`artifacts/2026/${PLAN}/guide.md`, 'aside:/artifact/2026-10-02-missing');
     const result = check('Artifact references and content files exist');
     expect(result.passed).toBe(true);
     expect(result.details).toEqual([]);
@@ -177,7 +177,7 @@ describe('artifact validation', () => {
     write(`artifacts/2026/${PLAN}/.notes.tmp`, 'kept');
     write(`artifacts/2026/${PLAN}/.12345678-1234-1234-1234-123456789abc.tmp`, 'staging');
     write(`artifacts/2026/${PLAN}/.1790964000000-abcdef.tmp`, 'staging');
-    write(`artifacts/2026/${PLAN}/nested/inside.md`, '#artifact/missing');
+    write(`artifacts/2026/${PLAN}/nested/inside.md`, 'aside:/artifact/missing');
     symlinkSync('.keep', join(dir, 'artifacts', '2026', PLAN, 'linked.pdf'));
     expect(validate(dir).passed).toBe(true);
     artifact(PLAN, 'Body', ['.keep', '.notes.tmp', 'notes.tmp', 'linked.pdf']);

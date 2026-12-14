@@ -1,7 +1,7 @@
+import { formatResourceUrl } from '../core/resource-url.js';
 import { assertDelegation } from '../core/delegation.js';
-import { parseArtifactHandle } from '../core/artifact-reference.js';
 import { AUTOMATION_DEFAULT_TIMEOUT } from '../core/system-config.js';
-import { delegationKey } from '../automation/delegation.js';
+import { delegationKey, delegationResourceTarget } from '../automation/delegation.js';
 import { scheduleInstant } from '../core/scheduling.js';
 import type { Action, ParseIssue } from '../core/types.js';
 import type { AutomationView, AutomationNode, AutomationRunPageInput } from './automations.js';
@@ -22,11 +22,11 @@ export class DelegationView {
     catch (error) {this.options.diagnostics.push({severity: 'error', code: 'invalid_delegation', file, field: 'delegation', message: (error as Error).message}); return null;}
     const key = delegationKey(this.root, id, action);
     const matches = (run: AutomationRunRuntime) => run.scope === 'action' && (run.key === key || action.frontMatter.recurrence !== undefined && run.templateId === id);
-    return {name: 'delegation', schedule: null, enabled: !action.frontMatter.resolution, overlap: 'skip', run: {...definition.run, prompt: () => {
+    const handle = formatResourceUrl({target: delegationResourceTarget(id, action)});
+    return {name: 'delegation', handle, schedule: null, resultProjects: null, enabled: !action.frontMatter.resolution, overlap: 'skip', run: {...definition.run, prompt: () => {
       this.options.signal?.throwIfAborted();
-      const ref = parseArtifactHandle(definition.run.prompt)!;
-      const artifact = this.options.artifact(ref.id);
-      if (!artifact) this.options.diagnostics.push({severity: 'error', code: 'delegation_prompt', file, field: 'delegation.run.prompt', message: `Prompt artifact ${ref.id} is missing.`});
+      const artifact = this.options.artifact(definition.run.prompt);
+      if (!artifact) this.options.diagnostics.push({severity: 'error', code: 'delegation_prompt', file, field: 'delegation.run.prompt', message: `Prompt artifact ${definition.run.prompt} is missing.`});
       return artifact ?? null;
     }}, timeout: definition.timeout ?? AUTOMATION_DEFAULT_TIMEOUT,
     next: async () => {

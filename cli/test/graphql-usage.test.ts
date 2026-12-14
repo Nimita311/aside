@@ -90,6 +90,25 @@ describe('per-instance GraphQL usage', () => {
     expect(JSON.stringify(events(root))).not.toContain(privateUrl);
   });
 
+  it.each(['show', 'showUrl'])('retains the %s result and receipt if usage metadata disappears during the operation', async field => {
+    const root = fixture(), usageLog = logger(), metadata = lifecycleMetadataFixture(root);
+    const registry = new InstanceRegistry([root]); registry.activate(root);
+    const instances = new InstanceSession(registry, lifecycleOperationsFixture({knownInstances: async () => [root], issues: async () => [], instanceRecord: metadata.instanceRecord}));
+    let available = true;
+    const url = 'http://localhost/example';
+    const result = await executeGraphQL(() => { throw new Error('No records needed'); }, 'mutation',
+      {document: `mutation { attempt: ${field}${field === 'show' ? ' { outcome }' : ''} }`}, {
+        instances, usageLog, loadedInstance: path => available ? metadata.loadedInstance(path) : undefined,
+        show: async () => { available = false; return {route: '/example', url, outcome: 'OPENED'}; },
+        showUrl: async () => { available = false; return url; },
+      });
+    expect(result.errors).toBeUndefined();
+    expect(result.data).toEqual({attempt: field === 'show' ? {outcome: 'OPENED'} : url});
+    expect(result.extensions).toMatchObject({complete: true, mutations: [{operation: field, responseKey: 'attempt', error: null, changes: []}]});
+    await usageLog.flush();
+    expect(events(root)).toMatchObject([{fields: field === 'show' ? ['show', 'show.outcome'] : ['showUrl'], outcome: 'success'}]);
+  });
+
   it('logs reads and mutations through the real host, but no artifact tool or schema-resource reads', async () => {
     const root = fixture();
     const host = new InstanceHost(new CalClient(null));

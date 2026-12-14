@@ -84,7 +84,7 @@ describe('locale date and time display', () => {
   it('formats actual application entry names, IDs as labels, smart elements, clocks and markers together', async () => {
     const app = await loadApp<{ state: DateTimePreferences; getRenderOpts(): RenderOptions }>('state, getRenderOpts');
     Object.assign(app.state, { dateFormat: 'iso', timeStyle: 'medium', timeFormat: '24h' });
-    const entry = { meta: { created: stamp }, weekFile: '2026-10-12', content: `#entry/${stamp} #date/${stamp} [Authored label](#entry/${stamp})` };
+    const entry = { meta: { created: stamp }, weekFile: '2026-10-12', content: `aside:/entry/${stamp} aside:/date/${stamp} [Authored label](aside:/entry/${stamp})` };
     const card = renderEntry(entry, app.getRenderOpts(), document.body, { date: '2026-10-15', prev: null });
     const reader = renderEntryDetail(entry, app.getRenderOpts()); document.body.append(reader);
     expect(card.querySelector('.inline-tag-entry .tag-text')?.textContent).toBe('2026-10-15 14:30:05');
@@ -223,14 +223,14 @@ describe('locale date and time display', () => {
 
   it('shows the correct timezone name for both occurrences of a repeated clock', () => {
     const card = renderEntry({ meta: { created: stamp }, weekFile: '2026-10-12', content:
-      '#date/2026-11-01T08:30Z #date/2026-11-01T09:30Z' }, { ...options(), timeStyle: 'long' }, document.body);
+      'aside:/date/2026-11-01T08:30Z aside:/date/2026-11-01T09:30Z' }, { ...options(), timeStyle: 'long' }, document.body);
     const labels = [...card.querySelectorAll('.inline-tag-date time')].map(node => node.textContent);
     expect(labels).toEqual(['Nov 1, 2026, 01:30:00 PDT', 'Nov 1, 2026, 01:30:00 PST']);
   });
 
   it('updates chips, detail dates, and latest-entry stats in place with the chosen styles', () => {
     const opts = options();
-    const card = renderEntry({ meta: { created: stamp }, weekFile: '2026-10-12', content: `Due #date/${stamp}.` }, opts, document.body);
+    const card = renderEntry({ meta: { created: stamp }, weekFile: '2026-10-12', content: `Due aside:/date/${stamp}.` }, opts, document.body);
     const relations = { entriesByEntity: new Map([[entityKey('action', '2026-10-15-review'), [stamp]]]) } as Parameters<typeof entityStats>[2];
     const detail = renderActionDetail('2026-10-15-review', { frontMatter: { name: 'Review', created: stamp }, body: '' }, undefined, opts,
       entityStats('action', '2026-10-15-review', relations));
@@ -243,7 +243,7 @@ describe('locale date and time display', () => {
     expect(detail.textContent).toContain('2026-10-15 2:30:05 PM');
     expect(document.activeElement).toBe(chip);
     expect(chip.querySelector('time')).toBe(label);
-    expect(chip.dataset.dateHandle).toBe(`#date/${stamp}`);
+    expect(chip.dataset.dateHandle).toBe(`aside:/date/${stamp}`);
     expect(card.querySelector('.em-time')?.textContent).toBe('2:30:05 PM');
   });
 });

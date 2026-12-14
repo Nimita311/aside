@@ -78,20 +78,20 @@ export function renderPills(): HTMLElement {
     const active = options({ activeFilter: { type, id } });
     const hovered = compact(type); hovered.classList.add('is-cohovered');
     row(identities, type[0].toUpperCase() + type.slice(1), `reference-${type}`,
-      compact(type), inline(`#${type}/${id}`, `.inline-tag-${type}`), compact(type, active), hovered);
+      compact(type), inline(`aside:/${type}/${id}`, `.inline-tag-${type}`), compact(type, active), hovered);
   }
-  row(identities, 'Artifact', 'reference-artifact', inline('#artifact/2026-10-12-brief', '.artifact-link'),
-    inline('[Brief](#artifact/2026-10-12-brief)', '.artifact-link'));
+  row(identities, 'Artifact', 'reference-artifact', inline('aside:/artifact/2026-10-12-brief', '.artifact-link'),
+    inline('[Brief](aside:/artifact/2026-10-12-brief)', '.artifact-link'));
   const instance = renderInstanceSummary({ id: 'studio', name: 'Studio' }, options(), {
     projects: [], actions: { scheduled: [], backlog: [] }, assets: [], stats: { entries: 0 },
   }, noop);
   row(identities, 'Instance', 'reference-instance', take(instance, '.entity-title'));
-  row(identities, 'Date', 'reference-date', inline('#date/2026-10-19', '.inline-tag-date'),
-    inline('#date/2026-10-19/2026-10-23', '.inline-tag-date'), inline('#date/2026-10-19T14:00', '.inline-tag-date'));
+  row(identities, 'Date', 'reference-date', inline('aside:/date/2026-10-19', '.inline-tag-date'),
+    inline('aside:/date/2026-10-19/2026-10-23', '.inline-tag-date'), inline('aside:/date/2026-10-19T14:00', '.inline-tag-date'));
   row(identities, 'Location', 'reference-location',
-    inline('#location/?geo=51.5034,-0.1276', '.inline-tag-location'),
-    inline('[Downing Street](#location/?geo=51.5034,-0.1276&postal=10%20Downing%20Street/London/)', '.inline-tag-location'),
-    inline('#location/?postal=London/United%20Kingdom/', '.inline-tag-location'));
+    inline('aside:/location/?geo=51.5034,-0.1276', '.inline-tag-location'),
+    inline('[Downing Street](aside:/location/?geo=51.5034,-0.1276&postal=10%20Downing%20Street/London/)', '.inline-tag-location'),
+    inline('aside:/location/?postal=London/United%20Kingdom/', '.inline-tag-location'));
 
   const lifecycle = group(root, 'Lifecycle', true);
   for (const ended of [false, true]) {

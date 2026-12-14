@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { markdownReferenceText, withoutCode } from '../src/core/markdown.js';
 import { extractContentReferences } from '../src/core/content-reference.js';
+import { resolveMutationRefs } from '../src/core/mutation-reference.js';
+import { markdownResourceUrls } from '../src/core/resource-url.js';
 
 describe('Markdown code masking', () => {
-  const handle = '#project/2026-10-10-example';
+  const handle = 'aside:/project/2026-10-10-example';
 
   it.each([
     `Discussed work:\n    ${handle}`,
@@ -57,7 +59,42 @@ describe('Markdown reference destinations', () => {
   const artifact = '2026-07-17-report';
   const attachment = `artifacts/2026/${artifact}/view.html`;
   const relative = `../../${attachment}`;
-  const handle = `#artifact/${artifact}`;
+  const handle = `aside:/artifact/${artifact}`;
+
+  it('recognizes bare URLs in compact GFM cells and keeps pipes outside tables in URLs', () => {
+    const marker = 'aside:/ref/report';
+    const table = `|Target|Another|\n|:---|---:|\n|${marker}|${marker}#details|`;
+    const prose = 'Read aside:/asset/a|b';
+    const refs = new Map([['report', {url: handle}]]);
+    const expected = table.replaceAll(marker, handle) + '\n\n' + prose;
+    expect(resolveMutationRefs(table + '\n\n' + prose, refs)).toEqual({markdown: expected, errors: []});
+    expect(markdownResourceUrls(expected).map(url => url.target)).toEqual([
+      {kind: 'artifact', id: artifact}, {kind: 'artifact', id: artifact}, {kind: 'asset', path: 'a|b'},
+    ]);
+    expect(markdownResourceUrls('Header A|Header B\n---|---\n' + handle + '|' + handle)).toHaveLength(2);
+    expect(markdownResourceUrls('A|B\n---|---\n<img src="https://example.org/a.png">|' + handle + '\n---\n' + prose)
+      .map(url => url.target)).toEqual([{kind: 'artifact', id: artifact}, {kind: 'asset', path: 'a|b'}]);
+  });
+
+  it('retains reference-definition titles on following lines, including multiline and quoted titles', () => {
+    const marker = 'aside:/ref/report';
+    const markdown = [
+      `[a]: ${marker}`, '  "title aside:/ref/missing"', '',
+      `[b]: ${marker}`, "  'two lines", "  aside:/ref/missing'", '',
+      `> [c]: ${marker} (multiline`, '> title aside:/ref/missing)', '',
+      `[d]: ${marker}`, '', '"Paragraph: aside:/ref/report"', '',
+      '[a] [b] [c] [d]',
+    ].join('\n');
+    expect(resolveMutationRefs(markdown, new Map([['report', {url: handle}]]))).toEqual({
+      markdown: markdown.replaceAll(marker, handle), errors: [],
+    });
+  });
+
+  it('keeps a leading triple-backtick span literal while resolving subsequent prose', () => {
+    const span = '```aside:/ref/example```';
+    const result = resolveMutationRefs(span + ' then aside:/ref/report', new Map([['report', {url: handle}]]));
+    expect(result).toEqual({markdown: span + ' then ' + handle, errors: []});
+  });
 
   it('resolves used reference-style links and images, with first definition winning', () => {
     const text = [

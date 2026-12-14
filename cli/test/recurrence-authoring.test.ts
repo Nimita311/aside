@@ -216,7 +216,7 @@ describe('recurrence authoring', () => {
       expect(query.data.actions.totalCount).toBeGreaterThanOrEqual(2);
       expect(query.data.actions.nodes[0].occurrence.projected).toBe(true);
       expect(query.data.actions.nodes[0].projects.nodes[0].id).toBe(project);
-      const result = JSON.parse((await hostGraphQL(host, dir, 'mutate', { document: `mutation { updateOccurrence(input: {template: "${template}", original: "2026-12-01", status: DONE}) { action { id occurrence { original projected } } } }` })).text);
+      const result = JSON.parse((await hostGraphQL(host, dir, 'mutate', { document: `mutation { updateOccurrence(input: {templateId: "${template}", original: "2026-12-01", status: DONE}) { action { id occurrence { original projected } } } }` })).text);
       expect(result.errors).toBeUndefined(); expect(result.data.updateOccurrence.action.occurrence).toEqual({original: '2026-12-01', projected: false});
     } finally { await host.close(); }
   });

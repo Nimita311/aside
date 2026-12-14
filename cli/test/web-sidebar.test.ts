@@ -40,7 +40,7 @@ async function setup() {
 describe('browser sidebar writes', () => {
   it('persists only the sidebar through the same instance writer and makes it available in snapshots', async () => {
     const { file, origin, headers, post, updateSidebar } = await setup();
-    const sidebar = [{ title: 'Focus', items: [{ timeline: '#artifact/2026-10-12-decisions/focus.json' }, { entity: '#project/2026-10-12-launch', label: 'Launch' }] }];
+    const sidebar = [{ title: 'Focus', items: [{ timeline: 'aside:/artifact/2026-10-12-decisions/focus.json' }, { entity: 'aside:/project/2026-10-12-launch', label: 'Launch' }] }];
     const response = await post({ sidebar, expectedSidebar: [] });
     expect(response.status).toBe(200); expect(await response.json()).toEqual({ sidebar });
     expect(updateSidebar).toHaveBeenCalledOnce();
@@ -61,7 +61,7 @@ describe('browser sidebar writes', () => {
       {}, { sidebar: [] }, { sidebar: null, expectedSidebar: [] }, { sidebar: [], expectedSidebar: [], body: 'Must not save' },
       { sidebar: [], expectedSidebar: null },
       { sidebar: [{ items: [{ timeline: 'entries' }, { timeline: 'entries', entity: 'both' }] }], expectedSidebar: [] },
-      { sidebar: [{ items: [{ entity: '#project/example', id: 'unsupported' }] }], expectedSidebar: [] },
+      { sidebar: [{ items: [{ entity: 'aside:/project/example', id: 'unsupported' }] }], expectedSidebar: [] },
     ]) {
       expect((await post(body)).status).toBe(400);
       expect(readFileSync(file, 'utf8')).toBe(before);

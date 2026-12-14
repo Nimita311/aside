@@ -14,6 +14,11 @@ interface OutcomeIds {
   createdActionIds?: string[];
 }
 
+/** Failures before execution or after cancellation have no usable data page. */
+export function failedGraphQLResult(errors: readonly unknown[], mutations: readonly unknown[] = []) {
+  return {errors, extensions: {complete: false, diagnostics: [], mutations, defaultProjectionRanges: []}};
+}
+
 /** Transport failure signals include a reported partial write, even without GraphQL execution errors. */
 export function hasGraphQLProblems(result: {errors?: readonly unknown[]; extensions?: Record<string, unknown>}): boolean {
   const mutations = result.extensions?.mutations;

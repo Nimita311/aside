@@ -1,41 +1,61 @@
 import { GraphQLError } from 'graphql';
+import { formatTimestamp } from '../core/date.js';
+import { MutationReferences } from './mutation-references.js';
+import { inputFields, suppliedField } from './field-names.js';
 import { assertDelegation } from '../core/delegation.js';
+import { assertArgList, assertNonblankText, modelSelector } from '../core/automation.js';
+import { errorMessage } from '../core/error.js';
 import { assertAutomationDeclarations } from '../automation/declaration.js';
-import { assertAutomationEdits } from '../core/automation-edits.js';
-import { assertLinkEdits, assertRelatedProjectEdits } from '../core/link-edits.js';
+import { assertAutomationEdits, hasAutomationEdits } from '../core/automation-edits.js';
+import { assertLinkEdits, assertRelatedProjectEdits, hasLinkEdits, hasRelatedProjectEdits, linkId } from '../core/link-edits.js';
 import type { NewAction, NewProject } from '../mcp/tools/capture.js';
 import { TOOL_SCHEMAS } from '../mcp/schemas.js';
 import { assertScheduling } from '../core/scheduling.js';
-import { artifactHandle, assertArtifactId } from '../core/artifact.js';
-import { formatDate } from '../core/date.js';
-import { toKebabCase } from '../core/slug.js';
+import { assertArtifactId } from '../core/artifact.js';
 import type { CreateArtifactArgs } from '../mcp/tools/artifact.js';
+import type { Store } from '../source/store.js';
 
 type Input = Record<string, any>;
 
 export interface AutomationPromptRequest {id: string; create?: CreateArtifactArgs; now?: Date}
-interface PromptInputs {now: Date; requests: AutomationPromptRequest[]}
-const promptRequests = new WeakMap<object, AutomationPromptRequest[]>();
+interface AuthoredInputs {now: Date; requests: AutomationPromptRequest[]; refs: MutationReferences}
+const authoredInputs = new WeakMap<object, AuthoredInputs>();
 
 /** Inline definitions stay out of stored declarations and are committed with their owner. */
 export function authoredAutomationPrompts(args: Input): readonly AutomationPromptRequest[] {
-  return promptRequests.get(args) ?? [];
+  return authoredInputs.get(args)?.requests ?? [];
+}
+
+export function prepareRecordWrite(store: Store, field: MutationField, raw: Input, normalized: Input) {
+  const now = new Date();
+  // Preflight may await model discovery or an earlier mutation field. Inline
+  // prompt IDs and timestamps are derived during normalization at minute precision.
+  if (formatTimestamp(authoredInputs.get(normalized)!.now) !== formatTimestamp(now)) {
+    normalized = normalizeMutationArguments(field, raw, {now});
+  }
+  const timing = authoredInputs.get(normalized)!.refs.resolve(store, now);
+  return {args: normalized, timing};
 }
 
 // Map typed validation paths, never message text or authored scalar values.
 const publicFields: Record<string, string> = {
   body_file: 'bodyFile', content_file: 'contentFile', calendar_account: 'calendarAccount', remove_files: 'removeAttachments', files: 'attachments',
-  related_projects: 'relatedProjects', projectEdits: 'projects', actionEdits: 'actions',
+  related_projects: 'relatedProjects', projectEdits: 'projects', actionEdits: 'actions', template: 'templateId',
   relatedProjectEdits: 'relatedProjects', automationEdits: 'automations',
 };
+
+const inputType = (field: string) => field.charAt(0).toUpperCase() + field.slice(1) + 'Input';
 
 function publicInputPath(field: string, input: Input, path: PropertyKey[]): string {
   if (!path.length) return 'arguments';
   const [root, ...rest] = path;
   const name = String(root);
-  const publicRoot = publicFields[name] ?? name;
+  const publicRoot = suppliedField(inputType(field), input, publicFields[name] ?? name);
   if (field === 'updateInstance' && Object.hasOwn(input.settings ?? {}, name)) return ['settings', name, ...rest].join('.');
   if (name === 'recurrence' && rest[0] === 'set_end') rest[0] = 'setEnd';
+  if (rest.at(-1) === 'project' && (publicRoot === 'relatedProjects' || rest.at(-3) === 'related_projects')) {
+    rest[rest.length - 1] = 'projectId';
+  }
   if (field === 'updateProject' && name === 'related_projects') return ['relatedProjects', 'set', ...rest].join('.');
   if ((field === 'capture' || field === 'updateEntry') && ['projects', 'actions'].includes(publicRoot)) {
     const command = field === 'capture' ? undefined : name === publicRoot ? 'set' : String(rest.shift());
@@ -107,92 +127,136 @@ function recurrence(value: unknown): unknown {
   return value == null ? value : rename(object(value, 'recurrence'), {setEnd: 'set_end'});
 }
 
-function contentSource(input: Input, field: 'body' | 'content', required = false): void {
+function contentSource(input: Input, mutation = '', original = input): void {
+  const field = mutation === 'capture' || mutation === 'updateEntry' ? 'content' : 'body';
   const inline = input[field] !== undefined;
   const file = input[`${field}_file`] !== undefined;
-  if (inline && file) throw new GraphQLError(`Provide either ${field} or ${field}File, not both.`);
-  if (required && !inline && !file) throw new GraphQLError(`Provide ${field} or ${field}File.`);
+  if (inline && file) {
+    const path = (key: string) => publicInputPath(mutation, original, [key]);
+    throw new GraphQLError(`Provide either ${path(field)} or ${path(`${field}_file`)}, not both.`);
+  }
+  if (mutation === 'capture' && !inline && !file) throw new GraphQLError('Provide body or bodyFile.');
 }
 
-function artifactInput(value: unknown): Input {
+function artifactInput(value: unknown, authored: AuthoredInputs, path: string): Input {
   const input = object(value, 'create artifact');
   const result = rename(input, {bodyFile: 'body_file', attachments: 'files', removeAttachments: 'remove_files'});
-  contentSource(result, 'body');
+  authored.refs.register(result, path, 'artifact');
+  contentSource(result);
   validateInput('createArtifact', 'create_artifact', result, input);
   return result;
 }
 
-function automationPrompt(value: unknown, prompts: PromptInputs): string | null {
+function automationPrompt(value: unknown, prompts: AuthoredInputs, path: string): string | null {
   if (value === null) return null;
-  const link = object(value, 'automation prompt');
+  const link = inputFields('ArtifactLinkInput', object(value, 'instructionArtifact'));
   if (Object.keys(link).length !== 1 || (link.existingId == null && link.create == null)) {
-    throw new GraphQLError('Automation prompt requires exactly one of existingId or create.');
+    throw new GraphQLError('instructionArtifact requires exactly one of id or create.');
   }
   let id: string, create: CreateArtifactArgs | undefined;
   if (Object.hasOwn(link, 'existingId')) {
-    if (typeof link.existingId !== 'string') throw new GraphQLError('Automation prompt existingId must be an Artifact ID.');
+    if (typeof link.existingId !== 'string') throw new GraphQLError('instructionArtifact.id must be an Artifact ID.');
     id = link.existingId;
   } else {
-    create = artifactInput(link.create) as CreateArtifactArgs;
-    id = `${formatDate(prompts.now)}-${toKebabCase(create.name)}`;
+    create = artifactInput(link.create, prompts, `${path}.create`) as CreateArtifactArgs;
+    id = linkId(create, prompts.now);
   }
   try {assertArtifactId(id);} catch (error) {throw new GraphQLError((error as Error).message);}
   prompts.requests.push({id, ...(create ? {create, now: prompts.now} : {})});
-  return artifactHandle(id);
+  return id;
 }
 
-function automationMap(value: unknown, prompts: PromptInputs, patch = false): Input {
+function execution(value: unknown, type: 'AutomationRunInput' | 'AutomationRunPatchInput' | 'AgentRunInput', prompts: AuthoredInputs, path: string): Input {
+  if (value === null) throw new GraphQLError('execution cannot be null.');
+  const run = inputFields(type, object(value, 'execution'));
+  // Report the public link shape before converting it to a stored artifact ID.
+  // Partial edits may clear fields and change execution forms in one patch.
+  const patch = type === 'AutomationRunPatchInput';
+  if (!patch) {
+    if (('script' in run) === ('model' in run)) throw new GraphQLError('execution requires exactly one of command or model.');
+    if ('model' in run) {
+      if ('args' in run) throw new GraphQLError('execution.args is only valid with command.');
+      if (run.prompt == null) throw new GraphQLError('execution.instructionArtifact requires id or create.');
+    } else if ('prompt' in run) throw new GraphQLError('execution.instructionArtifact is only valid with model.');
+  }
+  if ('script' in run && (!patch || run.script !== null)) assertNonblankText(run.script, 'execution.command');
+  if ('model' in run && (!patch || run.model !== null)) modelSelector(run.model, 'execution.model');
+  if ('args' in run && (!patch || run.args !== null)) assertArgList(run.args, 'execution.args');
+  if (Object.hasOwn(run, 'prompt')) run.prompt = automationPrompt(run.prompt, prompts, `${path}.instructionArtifact`);
+  return run;
+}
+
+function automationMap(value: unknown, prompts: AuthoredInputs, path: string, patch = false): Input {
   const definitions: Input = Object.create(null);
-  for (const raw of list(value, patch ? 'automations.patch' : 'automations')) {
-    const {name, ...definition} = object(raw, 'automation');
+  for (const [index, raw] of list(value, patch ? 'automations.patch' : 'automations').entries()) {
+    const {name, ...definition} = inputFields(patch ? 'UpdateAutomationInput' : 'CreateAutomationInput', object(raw, 'automation'));
     if (typeof name !== 'string' || !name.trim() || name.includes('\0')) throw new GraphQLError('Automation names must be nonblank text.');
     if (Object.hasOwn(definitions, name)) throw new GraphQLError(`Duplicate automation name: ${name}.`);
-    if (definition.run != null) {
-      const run = {...object(definition.run, 'automation.run')};
-      if (Object.hasOwn(run, 'prompt')) run.prompt = automationPrompt(run.prompt, prompts);
-      definition.run = run;
+    if ('run' in definition) {
+      try { definition.run = execution(definition.run, patch ? 'AutomationRunPatchInput' : 'AutomationRunInput', prompts, `${path}[${index}].execution`); }
+      catch (error) { throw new GraphQLError(`automations.${patch ? 'patch.' : ''}${name}: ${errorMessage(error)}`); }
     }
     definitions[name] = definition;
   }
   return patch ? definitions : assertAutomationDeclarations(definitions);
 }
 
-function createProject(value: unknown, prompts: PromptInputs): Input {
+function projectRelations(value: unknown) {
+  return list(value, 'relatedProjects').map(item => {
+    const {projectId, description} = object(item, 'RelatedProjectInput');
+    return {project: projectId, description};
+  });
+}
+
+function completeProjectRelations(value: unknown, path: string) {
+  const refs = projectRelations(value);
+  validateEdits(() => assertRelatedProjectEdits({upsert: refs}), {'relatedProjectEdits.upsert': path});
+  return refs;
+}
+
+function createProject(value: unknown, prompts: AuthoredInputs, path: string): Input {
   const result = rename(object(value, 'create project'), {bodyFile: 'body_file', relatedProjects: 'related_projects'});
-  if (Object.hasOwn(result, 'automations')) result.automations = automationMap(result.automations, prompts);
-  contentSource(result, 'body');
+  prompts.refs.register(result, `input.${path}`, 'project');
+  if (result.related_projects != null) result.related_projects = completeProjectRelations(result.related_projects, `${path}.relatedProjects`);
+  if (Object.hasOwn(result, 'automations')) result.automations = automationMap(result.automations, prompts, `input.${path}.automations`);
+  contentSource(result);
   return result;
 }
 
-function delegation(value: unknown, prompts: PromptInputs): Input | null {
+function delegation(value: unknown, prompts: AuthoredInputs, path: string): Input | null {
   if (value === null) return null;
-  const definition = {...object(value, 'delegation')};
-  const run = {...object(definition.run, 'delegation.run')};
-  if (Object.hasOwn(run, 'prompt')) run.prompt = automationPrompt(run.prompt, prompts);
+  const definition = inputFields('DelegationInput', object(value, 'delegation'));
+  const run = execution(definition.run, 'AgentRunInput', prompts, `${path}.execution`);
   return assertDelegation({...definition, run});
 }
 
-function createAction(value: unknown, prompts: PromptInputs): Input {
+function createAction(value: unknown, prompts: AuthoredInputs, path: string): Input {
   const result = rename(object(value, 'create action'), {bodyFile: 'body_file', calendarAccount: 'calendar_account'});
-  if (Object.hasOwn(result, 'delegation')) result.delegation = delegation(result.delegation, prompts);
+  prompts.refs.register(result, `input.${path}`, 'action');
+  if (Object.hasOwn(result, 'delegation')) result.delegation = delegation(result.delegation, prompts, `input.${path}.delegation`);
   assertScheduling(result);
   if (result.recurrence !== undefined && result.scheduled !== undefined) throw new GraphQLError('A recurrence template cannot also have scheduled set.');
-  contentSource(result, 'body');
+  contentSource(result);
   return result;
 }
 
-function links(value: unknown, kind: 'projects' | 'actions', prompts: PromptInputs): (string | NewProject | NewAction)[] {
-  return list(value, kind).map(raw => {
-    const link = object(raw, `${kind} link`);
+function links(value: unknown, kind: 'projects' | 'actions', prompts: AuthoredInputs, command?: 'set' | 'add'): (string | NewProject | NewAction)[] {
+  const path = command ? `${kind}.${command}` : kind;
+  const refs = list(value, path).map((raw, index) => {
+    const link = inputFields(kind === 'projects' ? 'ProjectLinkInput' : 'ActionLinkInput', object(raw, `${kind} link`));
     if (Object.keys(link).length !== 1 || (link.existingId == null && link.create == null)) {
-      throw new GraphQLError(`${kind} links require exactly one of existingId or create.`);
+      throw new GraphQLError(`${kind} links require exactly one of id or create.`);
     }
     if (Object.hasOwn(link, 'existingId')) {
-      if (typeof link.existingId !== 'string' || !link.existingId.trim()) throw new GraphQLError(`${kind}.existingId must be a nonblank ID.`);
+      if (typeof link.existingId !== 'string' || !link.existingId.trim()) throw new GraphQLError(`${kind}.id must be a nonblank ID.`);
       return link.existingId;
     }
-    return (kind === 'projects' ? createProject(link.create, prompts) : createAction(link.create, prompts)) as NewProject | NewAction;
+    const create = kind === 'projects' ? createProject : createAction;
+    return create(link.create, prompts, `${path}.${index}.create`) as NewProject | NewAction;
   });
+  // Incremental additions are checked with removals for conflicting IDs.
+  if (command !== 'add') validateEdits(() => assertLinkEdits({add: refs}, kind, prompts.now), {[`${kind}.add`]: path});
+  return refs;
 }
 
 // Explicit replacement and incremental edits have deliberately distinct names
@@ -205,19 +269,17 @@ function hasSet(value: Input, field: string): boolean {
   return true;
 }
 
-function entryLinks(input: Input, result: Input, kind: 'projects' | 'actions', prompts: PromptInputs): void {
+function entryLinks(input: Input, result: Input, kind: 'projects' | 'actions', prompts: AuthoredInputs): void {
   delete result[kind];
   if (input[kind] == null) return;
   const edit = object(input[kind], kind);
   if (hasSet(edit, kind)) {
-    const refs = links(edit.set, kind, prompts);
-    validateEdits(() => assertLinkEdits({add: refs}, kind, prompts.now), {[`${kind}.add`]: `${kind}.set`});
-    result[kind] = refs;
+    result[kind] = links(edit.set, kind, prompts, 'set');
     return;
   }
-  const normalized = {...edit, ...(edit.add == null ? {} : {add: links(edit.add, kind, prompts)})};
+  const normalized = {...edit, ...(edit.add == null ? {} : {add: links(edit.add, kind, prompts, 'add')})};
   assertLinkEdits(normalized, kind, prompts.now);
-  result[kind === 'projects' ? 'projectEdits' : 'actionEdits'] = normalized;
+  if (hasLinkEdits(normalized)) result[kind === 'projects' ? 'projectEdits' : 'actionEdits'] = normalized;
 }
 
 function relatedProjects(input: Input, result: Input): void {
@@ -225,27 +287,29 @@ function relatedProjects(input: Input, result: Input): void {
   if (input.relatedProjects == null) return;
   const edit = object(input.relatedProjects, 'relatedProjects');
   if (hasSet(edit, 'relatedProjects')) {
-    validateEdits(() => assertRelatedProjectEdits({upsert: edit.set}), {'relatedProjectEdits.upsert': 'relatedProjects.set'});
-    result.related_projects = edit.set;
+    result.related_projects = completeProjectRelations(edit.set, 'relatedProjects.set');
   } else {
-    validateEdits(() => assertRelatedProjectEdits(edit), {relatedProjectEdits: 'relatedProjects'});
-    result.relatedProjectEdits = {...edit};
+    const normalized = {...edit};
+    if (edit.upsert != null) normalized.upsert = projectRelations(edit.upsert);
+    validateEdits(() => assertRelatedProjectEdits(normalized), {relatedProjectEdits: 'relatedProjects'});
+    if (hasRelatedProjectEdits(normalized)) result.relatedProjectEdits = normalized;
   }
 }
 
-function automations(input: Input, result: Input, prompts: PromptInputs): void {
+function automations(input: Input, result: Input, prompts: AuthoredInputs): void {
   delete result.automations;
   if (input.automations == null) return;
   const edit = object(input.automations, 'automations');
   if (hasSet(edit, 'automations')) {
-    result.automations = automationMap(edit.set, prompts);
+    result.automations = automationMap(edit.set, prompts, 'input.automations.set');
     return;
   }
   const normalized = {...edit,
-    ...(edit.upsert == null ? {} : {upsert: automationMap(edit.upsert, prompts)}),
-    ...(edit.patch == null ? {} : {patch: automationMap(edit.patch, prompts, true)}),
+    ...(edit.upsert == null ? {} : {upsert: automationMap(edit.upsert, prompts, 'input.automations.upsert')}),
+    ...(edit.patch == null ? {} : {patch: automationMap(edit.patch, prompts, 'input.automations.patch', true)}),
   };
-  result.automationEdits = validateEdits(() => assertAutomationEdits(normalized), {automationEdits: 'automations'});
+  const edits = validateEdits(() => assertAutomationEdits(normalized), {automationEdits: 'automations'});
+  if (hasAutomationEdits(edits)) result.automationEdits = edits;
 }
 
 function assertStatusCommand(input: Input): void {
@@ -281,8 +345,7 @@ function preflight(field: string, input: Input, args: Input, publicInput: Input)
     assertScheduling(Object.fromEntries(['scheduled', 'deadline', 'duration', 'timezone']
       .filter(key => values[key] != null).map(key => [key, values[key]])));
   }
-  contentSource(input, 'body');
-  contentSource(input, 'content', field === 'capture');
+  contentSource(input, field, publicInput);
   if (field === 'updateOccurrence' && !Object.entries(input).some(([key, value]) => !['template', 'original'].includes(key) && value !== undefined)) {
     throw new GraphQLError('An occurrence edit is required; use actions through query to read projections.');
   }
@@ -315,8 +378,12 @@ export function normalizeActionStatus(input: Input, current: ActionStatusSnapsho
 export function normalizeMutationArguments(field: string, args: Input, options: {now?: Date} = {}): Input {
   if (args.input == null) return {...args};
   const input = object(args.input, `${field}.input`);
-  const prompts: PromptInputs = {now: options.now ?? new Date(), requests: []};
-  const result = rename(input, {bodyFile: 'body_file', contentFile: 'content_file', calendarAccount: 'calendar_account', attachments: 'files', removeAttachments: 'remove_files'});
+  const prompts: AuthoredInputs = {now: options.now ?? new Date(), requests: [], refs: new MutationReferences()};
+  const result = rename(inputFields(inputType(field), input), {
+    bodyFile: 'body_file', contentFile: 'content_file', calendarAccount: 'calendar_account', attachments: 'files', removeAttachments: 'remove_files',
+    templateId: 'template',
+  });
+  prompts.refs.register(result, 'input', field === 'capture' ? 'entry' : field === 'createArtifact' ? 'artifact' : undefined);
   if (field === 'capture') {
     for (const kind of ['projects', 'actions'] as const) if (input[kind] != null) result[kind] = links(input[kind], kind, prompts);
   } else if (field === 'updateEntry') {
@@ -328,14 +395,15 @@ export function normalizeMutationArguments(field: string, args: Input, options: 
     automations(input, result, prompts);
     delete result.settings;
     if (input.settings != null) Object.assign(result, object(input.settings, 'settings'));
+    if (result.webapp != null && !Object.keys(object(result.webapp, 'settings.webapp')).length) delete result.webapp;
   } else if (field === 'updateAction' || field === 'updateOccurrence') {
-    if (Object.hasOwn(input, 'delegation')) result.delegation = delegation(input.delegation, prompts);
+    if (Object.hasOwn(input, 'delegation')) result.delegation = delegation(input.delegation, prompts, 'input.delegation');
     if (Object.hasOwn(input, 'recurrence')) result.recurrence = recurrence(input.recurrence);
     assertStatusCommand(result);
   }
   preflight(field, result, args, input);
   const normalized = {...args, input: result};
-  if (prompts.requests.length) promptRequests.set(normalized, prompts.requests);
+  authoredInputs.set(normalized, prompts);
   return normalized;
 }
 

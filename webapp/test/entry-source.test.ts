@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { Kind, buildSchema, graphql, parse, valueFromASTUntyped, visit } from 'graphql';
-import { graphQLSDL } from '../../cli/src/graphql/sdl';
+import { Kind, buildASTSchema, graphql, parse, valueFromASTUntyped, visit } from 'graphql';
+import { graphQLDocument } from '../../cli/src/graphql/sdl';
 import type { WebQueryRequest } from '../../cli/src/core/web-query';
 import { effectiveSourceOrder, parseEntrySource, sourceRequest, parseSourcePage, SourceIncompleteError } from '../src/entry-source';
 
@@ -21,6 +21,15 @@ const response = (page: Record<string, unknown> = {}) => ({ data: { flow: {
 } }, extensions: { complete: true } });
 
 describe('entry query declarations', () => {
+  it.each([
+    ['projectId', 'contains', 'body', 'createdAt'],
+    ['project', 'search', 'content', 'created'],
+  ])('accepts saved timeline queries using %s and %s', (project, phrase, body, created) => {
+    const query = `{ entries(where: {browse: {${project}: "work", ${phrase}: "notes"}}) { nodes { id ${body} ${created} } } }`;
+    const request = sourceRequest(definition({query, variables: undefined}), {offset: 0, limit: 20});
+    expect(argumentsFor(request).where).toEqual({browse: {[project]: 'work', [phrase]: 'notes'}});
+  });
+
   it('infers entry pages from the schema and adds native pagination metadata', () => {
     const def = definition({ query: '{ flow: entries { nodes { id } } }', variables: undefined });
     const request = sourceRequest(def, { offset: 10, limit: 20 });
@@ -34,11 +43,11 @@ describe('entry query declarations', () => {
     const request = sourceRequest(def, { filter: { type: 'project', id: 'work' }, search: '  C++ [x].*  ', offset: 50, limit: 50,
       range: { start: '2026-10-01T10:30', end: '2026-10-02' }, additionalWhere: { ids: ['2026-10-01T10:00'] } });
     expect(argumentsFor(request)).toEqual({ where: { and: [predicate,
-      { browse: { project: 'work', search: 'C++ [x].*', createdFrom: '2026-10-01T10:30', createdTo: '2026-10-02' } },
+      { browse: { projectId: 'work', contains: 'C++ [x].*', createdFrom: '2026-10-01T10:30', createdTo: '2026-10-02' } },
       { ids: ['2026-10-01T10:00'] }] }, offset: 50, limit: 50 });
     expect(def.variables).toEqual(original);
     expect(argumentsFor(sourceRequest(def, { filter: { type: 'action', id: 'task' }, offset: 0, limit: 20 })).where)
-      .toEqual({ and: [predicate, { browse: { action: 'task' } }] });
+      .toEqual({ and: [predicate, { browse: { actionId: 'task' } }] });
     expect(argumentsFor(sourceRequest(def, { offset: 0, limit: 20 })).where).toEqual(predicate);
   });
 
@@ -47,7 +56,7 @@ describe('entry query declarations', () => {
       flow: entries(where: {or: [{createdFrom: $after}, {not: {ids: []}}]}) { nodes { id } }
     }`, variables: undefined });
     expect(argumentsFor(sourceRequest(def, { search: 'word', offset: 0, limit: 20 })).where)
-      .toEqual({ and: [{ or: [{ createdFrom: '2026-10-01' }, { not: { ids: [] } }] }, { browse: { search: 'word' } }] });
+      .toEqual({ and: [{ or: [{ createdFrom: '2026-10-01' }, { not: { ids: [] } }] }, { browse: { contains: 'word' } }] });
   });
 
   it('does not change a shared predicate or pagination variable in another selected collection', () => {
@@ -56,7 +65,7 @@ describe('entry query declarations', () => {
       other: entries(where: $where, limit: $limit) { nodes { id } }
     }`, variables: { where: predicate, limit: 7 }, result: 'flow' });
     const request = sourceRequest(def, { search: 'phrase', offset: 10, limit: 20 });
-    expect(argumentsFor(request)).toMatchObject({ offset: 10, limit: 20, where: { and: [predicate, { browse: { search: 'phrase' } }] } });
+    expect(argumentsFor(request)).toMatchObject({ offset: 10, limit: 20, where: { and: [predicate, { browse: { contains: 'phrase' } }] } });
     expect(argumentsFor(request, 1)).toEqual({ where: predicate, limit: 7 });
   });
 
@@ -72,13 +81,13 @@ describe('entry query declarations', () => {
       variables: { _asideWhere: predicate } });
     const request = sourceRequest(def, { offset: 0, limit: 20, search: 'literal [x].*' });
     let received: Record<string, unknown> | undefined;
-    const result = await graphql({ schema: buildSchema(graphQLSDL()), source: request.query, variableValues: request.variables,
+    const result = await graphql({ schema: buildASTSchema(graphQLDocument()), source: request.query, variableValues: request.variables,
       rootValue: { entries: (args: Record<string, unknown>) => {
         received = args;
         return { nodes: [{ id: '2026-10-01T10:00' }], offset: 0, count: 1, totalCount: 1 };
       } } });
     expect(result.errors).toBeUndefined();
-    expect(received).toMatchObject({ where: { and: [predicate, { browse: { search: 'literal [x].*' } }] }, orderBy: 'CREATED_ASC', offset: 0, limit: 20 });
+    expect(received).toMatchObject({ where: { and: [predicate, { browse: { contains: 'literal [x].*' } }] }, orderBy: 'CREATED_ASC', offset: 0, limit: 20 });
     expect(parseSourcePage(def, { ...result, extensions: { complete: true } }, { offset: 0, limit: 20 }).ids)
       .toEqual(['2026-10-01T10:00']);
   });
@@ -97,16 +106,38 @@ describe('entry query declarations', () => {
 
   it('supports aliases, nested singular parents, and nullable empty results', () => {
     const def = definition({ query: `{ context:project(id:"work") { timeline:entries(orderBy:CREATED_ASC) {
-      items:nodes { key:id } skip:offset size:count total:totalCount
+      items:nodes { item:entry { key:id } relationships } skip:offset size:count total:totalCount
     } } }`, variables: undefined });
     const complete = { extensions: { complete: true } };
     expect(parseSourcePage(def, { ...complete, data: { context: { timeline: {
-      items: [{ key: '2026-10-01T10:00' }, { key: '2026-10-03T10:00' }], skip: 0, size: 2, total: 2,
+      items: [{ item: { key: '2026-10-01T10:00' }, relationships: ['TAGGED', 'MENTIONED'] },
+        { item: { key: '2026-10-03T10:00' }, relationships: ['MENTIONED'] }], skip: 0, size: 2, total: 2,
     } } } }, { offset: 0, limit: 20 }).ids).toEqual(['2026-10-01T10:00', '2026-10-03T10:00']);
     expect(parseSourcePage(def, { ...complete, data: { context: null } }, { offset: 0, limit: 20 }))
       .toEqual({ ids: [], offset: 0, count: 0, totalCount: 0 });
     expect(parseSourcePage(def, { ...complete, data: { context: { timeline: { items: [], skip: 0, size: 0, total: 0 } } } },
       { offset: 0, limit: 20 }).ids).toEqual([]);
+  });
+
+  it.each(['project', 'action'])('adds missing entry IDs to %s relationship pages and preserves the relationship filter', async parent => {
+    const def = definition({ query: `{ ${parent}(id:"work") { entries(relationship:MENTIONED) {
+      nodes { relationships } _nodes:totalCount
+    } } }`, variables: undefined });
+    const request = sourceRequest(def, { offset: 0, limit: 10, search: 'focus' });
+    expect(argumentsFor(request)).toEqual({ relationship: 'MENTIONED', where: { browse: { contains: 'focus' } }, offset: 0, limit: 10 });
+    const result = await graphql({ schema: buildASTSchema(graphQLDocument()), source: request.query, variableValues: request.variables,
+      rootValue: { [parent]: { entries: { nodes: [{ entry: { id: '2026-10-03T10:00' }, relationships: ['TAGGED', 'MENTIONED'] }],
+        offset: 0, count: 1, totalCount: 1 } } } });
+    expect(result.errors).toBeUndefined();
+    expect(parseSourcePage(def, { ...result, extensions: { complete: true } }, { offset: 0, limit: 10 }).ids)
+      .toEqual(['2026-10-03T10:00']);
+  });
+
+  it('keeps direct entry IDs on artifact timelines', () => {
+    const def = definition({ query: '{ artifact(id:"guide") { entries { nodes { id } } } }', variables: undefined });
+    const page = response();
+    expect(parseSourcePage(def, { ...page, data: { artifact: { entries: page.data.flow } } }, { offset: 0, limit: 20 }).ids)
+      .toEqual(['2026-10-03T10:00', '2026-10-01T10:00']);
   });
 
   it.each([
@@ -115,7 +146,7 @@ describe('entry query declarations', () => {
   ])('reserves aliases in conditional fragments when adding native page fields: %s', async selection => {
     const def = definition({ query: `query($show:Boolean!){flow:entries{${selection}}}`, variables: { show: true } });
     const request = sourceRequest(def, { offset: 0, limit: 1 });
-    const result = await graphql({ schema: buildSchema(graphQLSDL()), source: request.query, variableValues: request.variables,
+    const result = await graphql({ schema: buildASTSchema(graphQLDocument()), source: request.query, variableValues: request.variables,
       rootValue: { entries: () => ({ nodes: [{ id: '2026-10-03T10:00' }], offset: 0, count: 1, totalCount: 2 }) } });
     expect(result.errors).toBeUndefined();
     expect(parseSourcePage(def, { ...result, extensions: { complete: true } }, { offset: 0, limit: 1 }))
@@ -123,7 +154,7 @@ describe('entry query declarations', () => {
   });
 
   it('requires a result response path only when several entry collections are eligible', () => {
-    const query = '{ entries{nodes{id}} context:project(id:"work"){feed:entries{nodes{id}}} }';
+    const query = '{ entries{nodes{id}} context:project(id:"work"){feed:entries{nodes{entry{id}}}} }';
     expect(() => definition({ query, variables: undefined })).toThrow('Several entry collections');
     const def = definition({ query, variables: undefined, result: 'context.feed' });
     const request = sourceRequest(def, { offset: 10, limit: 20 });
@@ -149,7 +180,8 @@ describe('entry query declarations', () => {
   it.each([
     { query: 'mutation { selectInstance(input:{id:"work"}) { instance { id } } }', variables: undefined },
     { query: '{actions{nodes{id}}}', variables: undefined },
-    { query: '{projects{nodes{entries{nodes{id}}}}}', variables: undefined },
+    { query: '{projects{nodes{entries{nodes{entry{id}}}}}}', variables: undefined },
+    { query: '{project(id:"work"){entries{nodes{id}}}}', variables: undefined },
     { query: '{flow:entries{nodes{id}}}', variables: undefined, result: 'missing' },
     { query: 'query($skip:Boolean!){flow:entries@skip(if:$skip){nodes{id}}}', variables: { skip: true } },
     { query: 'query($term:String!){flow:entries(where:{search:$term}){nodes{id}}}', variables: undefined },
@@ -166,7 +198,7 @@ describe('entry query declarations', () => {
     const def = definition({ query: 'query($__proto__:EntryWhere){flow:entries(where:$__proto__){nodes{id}}}',
       variables: JSON.parse('{"__proto__":{"ids":[]}}') });
     expect(argumentsFor(sourceRequest(def, { search: 'literal', offset: 0, limit: 20 })).where)
-      .toEqual({ and: [{ ids: [] }, { browse: { search: 'literal' } }] });
+      .toEqual({ and: [{ ids: [] }, { browse: { contains: 'literal' } }] });
   });
 });
 

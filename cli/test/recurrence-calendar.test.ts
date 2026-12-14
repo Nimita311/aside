@@ -99,7 +99,7 @@ async function conversionFixture() {
 
 describe('native recurrence Calendar mapping', () => {
   it.each([true, false])('repairs a detached first occurrence without replacing its physical head (head first=%s)', async headFirst => {
-    const office = '#location/?postal=Office/', other = '#location/?postal=Other/';
+    const office = 'aside:/location/?postal=Office/', other = 'aside:/location/?postal=Other/';
     handleUpdateAction(store, {id: template, location: office});
     await run();
     const master = events.find(event => event.seriesHead)!;
@@ -117,7 +117,7 @@ describe('native recurrence Calendar mapping', () => {
     expect(cal.upsertOccurrence).toHaveBeenCalledOnce();
   });
   it('repairs a location-only Calendar edit on an unsaved recurring exception without materializing an action', async () => {
-    const office = '#location/?postal=Office/', other = '#location/?postal=Other/';
+    const office = 'aside:/location/?postal=Office/', other = 'aside:/location/?postal=Other/';
     handleUpdateAction(store, {id: template, location: office});
     await run();
     const master = events.find(event => event.seriesHead)!;
@@ -135,7 +135,7 @@ describe('native recurrence Calendar mapping', () => {
     expect(cal.upsertOccurrence).toHaveBeenCalledOnce();
   });
   it('exports a changed template venue to an unsaved exception while preserving its pending Calendar move', async () => {
-    const office = '#location/?postal=Office/', other = '#location/?postal=Other/';
+    const office = 'aside:/location/?postal=Office/', other = 'aside:/location/?postal=Other/';
     handleUpdateAction(store, {id: template, location: office});
     await run();
     const master = events.find(event => event.seriesHead)!;
@@ -148,8 +148,8 @@ describe('native recurrence Calendar mapping', () => {
     expect(store.getActions().size).toBe(1);
   });
   it('exports template locations and saved occurrence overrides or clears without importing Calendar venues', async () => {
-    const office = '#location/?geo=37.76,-122.42&postal=Office/San%20Francisco/';
-    const other = '#location/?postal=London/GB/';
+    const office = 'aside:/location/?geo=37.76,-122.42&postal=Office/San%20Francisco/';
+    const other = 'aside:/location/?postal=London/GB/';
     handleUpdateAction(store, {id: template, location: office});
     await run();
     expect(events.find(event => event.seriesHead)?.location).toEqual(calendarLocation(office));

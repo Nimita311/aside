@@ -1,15 +1,17 @@
-import { Marked, Renderer } from 'marked';
+import { mathSyntax } from './markdown-code';
+import { Marked, Renderer, type MarkedExtension } from 'marked';
+import { alertSyntax, emojiSyntax, footnotes, inlineHtml, jumpToSection, prepareHeadings, renderAlerts, renderHtml } from './markdown';
 import DOMPurify from 'dompurify';
 import { prepareDiagrams } from './diagrams';
 import { prepareWideBlocks } from './wide-content';
 import { webpageFrame } from './webpage';
 import type { Artifact } from '../../cli/src/core/types';
 import { splitFrontMatter } from '../../cli/src/core/markdown';
+import { parseRegions } from '../../cli/src/core/regions';
+import { registerRegionEmbed, type RegionSource } from './regions';
 import { assertWebappAllowedLinkSchemes } from '../../cli/src/core/webapp-config';
 import {
-  artifactHandle, artifactRecordPath, artifactAttachmentRelativePath, artifactContentFilename,
-  assertArtifactId, assertAttachmentFilename, parseArtifactHandle,
-  type ArtifactReference,
+  artifactHandle, artifactRecordPath, artifactAttachmentRelativePath, artifactContentFilename, assertArtifactId, assertAttachmentFilename, parseArtifactHandle,
 } from '../../cli/src/core/artifact-reference';
 import type {
   Entry,
@@ -19,11 +21,12 @@ import type {
   EntityRef,
   AssetLink,
 } from '../lib/types';
-import { resolveRelativePath, weekFilePath, entityFilePath, assetDisplayName } from '../lib/types';
-import { buildRoute } from './route';
+import { safeDecode, resolveRelativePath, weekFilePath, entityFilePath, assetDisplayName } from '../lib/types';
+import { buildRoute, instanceUrl, isInspectionTarget } from './route';
 import { bindDisplay, setDisplayText, moveDisplayNode, refreshRevealed } from './display';
-import { entityMentions, parseEntityHandle } from './entity-reference';
-import { dateHandle, dateMentions, dateTimeAttribute, localDateStamp, type DateReference } from './date-reference';
+import { formatResourceUrl, matchResourceUrls, parseResourceUrl, type ResourceTarget, type ResourceUrl } from '../../cli/src/core/resource-url';
+import { entityResourceTarget, resourceName, resourceRoute, resourceView } from './resource-navigation';
+import { DATE_URL_PREFIX, dateHandle, dateMentions, parseDateHandle, dateTimeAttribute, localDateStamp, type DateReference } from './date-reference';
 import { parseLocationHandle, locationHandle, locationDisplay, locationMentions, type LocationReference } from './location-reference';
 import type { HierarchyNode } from './hierarchy';
 import { scheduleInstant, wallTimeAt } from '../../cli/src/core/scheduling';
@@ -38,32 +41,44 @@ export type { TimeFormat } from './preferences';
 // `source` is the clicked tag element — navigation uses it to anchor the
 // enclosing entry card in the viewport across the re-render.
 type OnTagClick = (ref: EntityRef, source?: HTMLElement) => void;
-type OnAssetClick = (path: string) => void;
+type OnAssetClick = (path: string, hash?: string) => void;
 type ResolveName = (type: EntityRef['type'], id: string) => string;
 
 // Reserve complete date candidates before Markdown can interpret a zone's
 // brackets as a reference link. Validate and linkify their resulting prose
 // after sanitizing, alongside the other handles. Code and links still lex normally.
-const markdownParser = new Marked({ extensions: [{
-  name: 'dateReference', level: 'inline',
-  start: source => source.indexOf('#date/'),
+const references: MarkedExtension = { extensions: [{
+  // Marked decodes numeric entities in text tokens. Preserve literal hashes
+  // through the same protection pass used for escapes and authored HTML.
+  name: 'literalHash', level: 'inline',
+  start: source => source.indexOf('&'),
   tokenizer(source) {
-    const match = /^#date\/[^\s<>(){}"'`]+/.exec(source);
+    const match = /^(?:&#(?:0*35(?!\d)|x0*23(?![\da-f]));?|&num;)/i.exec(source);
+    if (match) return { type: 'literalHash', raw: match[0] };
+  },
+  renderer: () => '&#35;',
+}, {
+  name: 'dateReference', level: 'inline',
+  start: source => source.indexOf(DATE_URL_PREFIX),
+  tokenizer(source) {
+    const match = /^aside:\/date\/[^\s<>(){}"'`]+/.exec(source);
     if (match) return { type: 'dateReference', raw: match[0] };
   },
   renderer: token => escapeHtml(token.raw),
 }, {
   name: 'locationReference', level: 'inline',
-  start: source => source.indexOf('#location/'),
+  start: source => source.indexOf('aside:/location/'),
   tokenizer(source) {
-    const match = /^#location\/[^\s<>()[\]{}"'`]+/.exec(source);
+    const match = /^aside:\/location\/[^\s<>()[\]{}"'`]+/.exec(source);
     if (match) return { type: 'locationReference', raw: match[0] };
   },
   renderer: token => {
     const escaped = escapeHtml(token.raw);
-    return locationMentions(token.raw).length ? escaped : `<span class="literal-location">${escaped}</span>`;
+    return locationMentions(token.raw).length ? escaped : `<span class="literal-reference">${escaped}</span>`;
   },
-}] });
+}] };
+const markdownExtensions = [references, alertSyntax, inlineHtml, emojiSyntax, mathSyntax];
+const markdownParser = new Marked(...markdownExtensions);
 
 export interface RenderOptions extends DateTimePreferences {
   // The rendering moment — the stamp the status pills and updated lines read
@@ -81,11 +96,18 @@ export interface RenderOptions extends DateTimePreferences {
   resolveName: ResolveName;
   onTagClick: OnTagClick;
   onAssetClick: OnAssetClick;
+  markdownHref?: string;
+  onSectionClick?: (url: string) => void;
   onArtifactClick?: (id: string, filename?: string) => void;
   resolveArtifactName?: (id: string) => string;
   // The artifact record when it is at hand, for the icon of what it opens.
   resolveArtifact?: (id: string) => Artifact | undefined;
+  resolveRegionSource?: (target: ResourceTarget) => RegionSource | undefined;
   artifactHref?: (id: string, filename?: string) => string;
+  resourceHref?: (reference: ResourceUrl) => string;
+  resourceFileUrl?: (reference: ResourceUrl) => string | null;
+  sameResourceInstance?: (instance: string) => boolean;
+  onResourceClick?: (reference: ResourceUrl) => void;
   artifactFileUrl?: (id: string, filename?: string) => string | null;
   assetFileUrl?: (path: string) => string | null;
   onMediaError?: (path: string, error: Error, media: HTMLElement) => void;
@@ -165,18 +187,36 @@ function referenceLabel(host: Element): HTMLElement {
   return label;
 }
 
-const INLINE_ARTIFACT_RE = /(?<![\p{L}\p{N}_/\\])#artifact\/[^\s<>()[\]{}"'`]+/gu;
-
-function validArtifactReference(handle: string): ArtifactReference | undefined {
-  const ref = parseArtifactHandle(handle);
-  if (!ref) return undefined;
+function validResource(reference: ResourceUrl | undefined): reference is ResourceUrl {
+  if (!reference) return false;
+  if (reference.target.kind !== 'artifact') return true;
   try {
-    assertArtifactId(ref.id);
-    if (ref.filename !== undefined) assertAttachmentFilename(ref.filename);
-    return ref;
-  } catch {
-    return undefined;
-  }
+    assertArtifactId(reference.target.id);
+    if (reference.target.filename !== undefined) assertAttachmentFilename(reference.target.filename);
+    return true;
+  } catch { return false; }
+}
+
+function validResourceLink(reference: ResourceUrl | undefined): reference is ResourceUrl {
+  if (!validResource(reference)) return false;
+  try {
+    if (reference.query?.size) resourceView(reference);
+    return true;
+  } catch { return false; }
+}
+
+function localResource(reference: ResourceUrl, opts: RenderOptions): boolean {
+  return reference.instance === undefined || !!opts.sameResourceInstance?.(reference.instance);
+}
+
+function asideFile(reference: ResourceUrl, opts: RenderOptions): string | null {
+  if (reference.region !== undefined) return null;
+  const target = reference.target;
+  if (target.kind !== 'artifact' && target.kind !== 'asset') return null;
+  if (!localResource(reference, opts)) return opts.resourceFileUrl?.(reference) ?? null;
+  return (target.kind === 'artifact'
+    ? opts.artifactFileUrl?.(target.id, target.filename)
+    : opts.assetFileUrl?.(target.path)) ?? null;
 }
 
 function artifactLink(id: string, filename: string | undefined, opts: RenderOptions, label?: string, form: 'inline' | 'row' = 'inline'): HTMLAnchorElement {
@@ -194,6 +234,7 @@ function artifactLink(id: string, filename: string | undefined, opts: RenderOpti
 function wireArtifactLink(anchor: Element, id: string, filename: string | undefined, opts: RenderOptions, form: 'inline' | 'row' = 'inline'): void {
   anchor.classList.add('artifact-link', ...(form === 'row' ? ['ref-row', 'ref-row-artifact'] : ['inline-tag', 'inline-tag-artifact']));
   anchor.setAttribute('data-ref-hover', `artifact:${artifactHandle(id, filename)}`);
+  (anchor as HTMLElement).dataset.asideUrl = artifactHandle(id, filename);
   referenceLabel(anchor);
   setReferenceIcon(anchor, 'content', artifactIconState(opts.resolveArtifact?.(id), filename), REFERENCE_ICON_SIZE[form]);
   anchor.setAttribute('href', opts.artifactHref?.(id, filename) ?? artifactHandle(id, filename));
@@ -246,21 +287,21 @@ function referenceHref(type: 'project' | 'action' | 'entry', id: string, opts: R
     : { filter: { type, id }, doc: null }));
 }
 
-function wireDateLink(anchor: HTMLAnchorElement, ref: DateReference, opts: RenderOptions): void {
+function wireDateLink(anchor: HTMLAnchorElement, ref: DateReference, opts: RenderOptions, url: string, authored = false): void {
   anchor.classList.add('inline-tag', 'inline-tag-date');
-  anchor.dataset.dateHandle = dateHandle(ref);
-  anchor.dataset.refHover = `date:${anchor.dataset.dateHandle}`;
+  anchor.dataset.dateHandle = url;
+  anchor.dataset.refHover = `date:${dateHandle(ref)}`;
   // A calendar page keyed by the value; constant geometry — never user data.
+  const label = authored ? referenceLabel(anchor) : el('time', { className: 'tag-text', dateTime: dateTimeAttribute(ref.start) });
+  if (!authored) anchor.append(label);
   anchor.insertAdjacentHTML('afterbegin', iconMarkup('date', dateIconState(ref), REFERENCE_ICON_SIZE.inline));
-  const label = el('time', { className: 'tag-text', dateTime: dateTimeAttribute(ref.start) });
-  anchor.append(label);
   bindDisplay(anchor, opts, (node, current) => {
     const display = (stamp: string) => {
       const datetime = dateTimeAttribute(stamp);
       const instant = /(?:Z|[+-]\d{2}:\d{2})$/.test(datetime) ? Date.parse(datetime) : undefined;
       return formatStamp(localDateStamp(stamp), current, instant === undefined ? undefined : { instant });
     };
-    setDisplayText(label, `${display(ref.start)}${ref.end ? ` – ${display(ref.end)}` : ''}`);
+    if (!authored) setDisplayText(label, `${display(ref.start)}${ref.end ? ` – ${display(ref.end)}` : ''}`);
     const absolute = (stamp: string) => `${stamp} (${weekdayName(stamp.slice(0, 10))})`;
     node.title = `${absolute(ref.start)}${ref.end ? ` / ${absolute(ref.end)}` : ''} · Jump to ${ref.end ? 'range start' : 'timeline'}`;
     describeReference(node, node.title);
@@ -268,6 +309,66 @@ function wireDateLink(anchor: HTMLAnchorElement, ref: DateReference, opts: Rende
     node.setAttribute('href', current.routeHref(buildRoute({ filter, doc: null, date: ref })));
   });
   if (opts.onDateClick) wireNavigationLink(anchor, () => opts.onDateClick!(ref));
+}
+
+function wireAsideLink(anchor: HTMLAnchorElement, reference: ResourceUrl, raw: string, opts: RenderOptions, authored = false): void {
+  const target = reference.target;
+  const local = localResource(reference, opts);
+  const contextual = local && !reference.query?.size && reference.fragment === undefined && reference.region === undefined;
+  const href = () => opts.resourceHref?.(reference) ?? (reference.instance
+    ? instanceUrl(reference.instance, resourceRoute(reference)) : opts.routeHref(resourceRoute(reference)));
+  anchor.dataset.asideUrl = raw;
+  anchor.title ||= raw;
+  if (!authored && reference.region !== undefined) {
+    anchor.textContent = reference.region;
+    authored = true;
+  }
+  if (target.kind === 'project' || target.kind === 'action' || target.kind === 'entry') {
+    const { kind: type, id } = target;
+    if (!authored) {
+      const name = local ? opts.resolveName(type, id) : id;
+      anchor.textContent = name === id ? raw : name;
+    }
+    const label = referenceLabel(anchor);
+    if (!authored && local && type === 'entry') bindDisplay(label, opts, (node, current) => {
+      const name = current.resolveName(type, id);
+      setDisplayText(node, name === id ? raw : name);
+    });
+    anchor.classList.add('inline-tag', `inline-tag-${type}`);
+    if (local) {
+      anchor.dataset.refType = type;
+      anchor.dataset.refId = id;
+      anchor.classList.toggle('is-active', isActiveRef(opts, type, id));
+      applyRefStatus(anchor, type, id, opts);
+    } else setReferenceIcon(anchor, type, refIconState(type, []), REFERENCE_ICON_SIZE.inline);
+    anchor.setAttribute('href', contextual && !opts.resourceHref ? referenceHref(type, id, opts) : href());
+    if (contextual) wireNavigationLink(anchor, () => opts.onTagClick({ type, id }, anchor));
+    else if (opts.onResourceClick) wireNavigationLink(anchor, () => opts.onResourceClick!(reference));
+    return;
+  }
+  if (target.kind === 'artifact') {
+    if (!authored) {
+      const name = target.filename ?? (local ? opts.resolveArtifactName?.(target.id) : undefined);
+      anchor.textContent = name && name !== target.id ? name : raw;
+    }
+    if (contextual) {
+      wireArtifactLink(anchor, target.id, target.filename, opts);
+      anchor.dataset.asideUrl = raw;
+      if (opts.resourceHref) anchor.setAttribute('href', href());
+      return;
+    }
+    anchor.classList.add('artifact-link', 'inline-tag', 'inline-tag-artifact');
+    referenceLabel(anchor);
+    setReferenceIcon(anchor, 'content', artifactIconState(local ? opts.resolveArtifact?.(target.id) : undefined, target.filename), REFERENCE_ICON_SIZE.inline);
+  } else {
+    if (!authored) anchor.textContent = target.kind === 'asset' ? assetDisplayName(target.path)
+      : isInspectionTarget(target) ? resourceName(target) : raw;
+    anchor.classList.add('inline-tag');
+    referenceLabel(anchor);
+    if (target.kind === 'asset') setReferenceIcon(anchor, 'content', fileIconState(target.path), REFERENCE_ICON_SIZE.inline);
+  }
+  anchor.setAttribute('href', href());
+  if (opts.onResourceClick) wireNavigationLink(anchor, () => opts.onResourceClick!(reference));
 }
 
 function locationMapHref(ref: LocationReference): string {
@@ -345,6 +446,7 @@ function refChip(
 ): HTMLElement {
   const span = el('a', { className, href: referenceHref(type, id, opts) });
   if (isActiveRef(opts, type, id)) span.classList.add('is-active');
+  span.dataset.asideUrl = formatResourceUrl({ target: entityResourceTarget({ type, id }) });
   span.dataset.refType = type;
   span.dataset.refId = id;
   span.title = id;
@@ -380,7 +482,7 @@ function replaceMentions<M extends { index: number; length: number }>(
   const found: [Text, M[]][] = [];
   let node: Text | null;
   while ((node = walker.nextNode() as Text | null)) {
-    if (node.parentElement?.closest('pre, code, a, .inline-tag-location, .literal-location')) continue;
+    if (node.parentElement?.closest('pre, code, a, .inline-tag-location, .literal-reference')) continue;
     const mentions = find(node.data);
     if (mentions.length) found.push([node, mentions]);
   }
@@ -396,12 +498,12 @@ function replaceMentions<M extends { index: number; length: number }>(
   }
 }
 
-type MarkdownStyle = 'document' | 'comment';
+type MarkdownSource = 'record' | 'entry' | 'file';
 
 function markdownUriMatcher(schemes: readonly string[] = []): RegExp {
   // ALLOWED_URI_REGEXP replaces DOMPurify's matcher. Keep its standard schemes
   // and distinguish relative paths using the full URI scheme syntax, including digits.
-  const standardSchemes = '(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix';
+  const standardSchemes = '(?:f|ht)tps?|mailto|tel|callto|sms|cid|xmpp|matrix|aside';
   const configuredSchemes = assertWebappAllowedLinkSchemes(schemes).map(scheme => scheme.replace(/[+.]/g, '\\$&'));
   return new RegExp(`^(?:(?:${[standardSchemes, ...configuredSchemes].join('|')}):|(?![a-z][a-z0-9+.-]*:))`, 'i');
 }
@@ -409,8 +511,8 @@ function markdownUriMatcher(schemes: readonly string[] = []): RegExp {
 const defaultMarkdownUriMatcher = markdownUriMatcher();
 
 // A record's body as it reads in a detail view.
-function detailBody(markdown: string, opts: RenderOptions, baseFile: string, style?: MarkdownStyle): HTMLElement {
-  const body = renderContent(markdown, opts, baseFile, style);
+function detailBody(markdown: string, opts: RenderOptions, baseFile: string, source?: MarkdownSource): HTMLElement {
+  const body = renderContent(markdown, opts, baseFile, source);
   body.classList.add('detail-body');
   return body;
 }
@@ -421,17 +523,63 @@ function renderReference(type: 'project' | 'action' | 'entry', id: string, opts:
   return link;
 }
 
+// Keep reference links and footnotes defined outside the selected range.
+// Only definitions are imported. Surrounding prose and media never mount.
+function regionMarkdown(body: string, source: string): string {
+  if (!source.includes(']:')) return body;
+  const lexer = new Marked(...markdownExtensions, footnotes('region').extension);
+  const definitions: string[] = [];
+  lexer.walkTokens(lexer.lexer(source), token => {
+    if (token.type === 'def' || token.type === 'footnoteDefinition') definitions.push(token.raw);
+  });
+  // An indented first block would otherwise continue the last footnote.
+  return definitions.length ? definitions.join('\n\n') + '\n\n<!-- -->\n\n' + body : body;
+}
+
+function embedRegion(image: HTMLImageElement, reference: ResourceUrl, opts: RenderOptions, nested: boolean): void {
+  const parent = image.parentElement!;
+  const standalone = parent.matches('p, li') && parent.children.length === 1 && !parent.textContent?.trim();
+  const local = localResource(reference, opts);
+  const label = image.alt || reference.region!;
+  const sourceLink = () => {
+    const link = el('a', { textContent: label });
+    wireAsideLink(link, reference, formatResourceUrl(reference), opts, true);
+    return link;
+  };
+  // Keep nested references navigable without recursively expanding a cycle.
+  if (nested || !standalone || image.closest('a')) {
+    image.replaceWith(image.closest('a') ? document.createTextNode(label) : sourceLink());
+    return;
+  }
+  const source = local ? opts.resolveRegionSource?.(reference.target) : undefined;
+  const region = source && parseRegions(source.markdown).regions.find(item => item.id === reference.region);
+  let content: HTMLElement;
+  if (region && source) {
+    content = renderContent(regionMarkdown(region.body, source.markdown), opts, source.file,
+      reference.target.kind === 'entry' ? 'entry' : 'record', reference);
+    content.setAttribute('role', 'group');
+    content.setAttribute('aria-label', label);
+  } else {
+    content = el('p', { className: 'region-unavailable' });
+    content.append(sourceLink(), local ? ' (region unavailable)' : ' (open in the source instance)');
+  }
+  if (local) registerRegionEmbed(content, reference.target);
+  (parent.matches('p') ? parent : image).replaceWith(content);
+}
+
 // `baseFile` is the root-relative path of the file the markdown came from;
 // relative links are resolved against it and opened in-app as assets.
-function renderContent(markdown: string, opts: RenderOptions, baseFile?: string, style: MarkdownStyle = 'document'): HTMLElement {
+function renderContent(markdown: string, opts: RenderOptions, baseFile: string, source: MarkdownSource = 'record', origin?: ResourceUrl): HTMLElement {
   const renderer = new Renderer();
+  renderAlerts(renderer);
+  renderHtml(renderer);
   const renderText = renderer.text.bind(renderer);
   const renderLink = renderer.link.bind(renderer);
   const locationLabels = new Map<string, {handle: string; markdown: string; title: string | null}>();
   const locationMarker = `aside-location-${Math.random().toString(36).slice(2)}-`;
   renderer.link = token => {
     let html = renderLink(token);
-    if (token.href.startsWith('#location/')) {
+    if (token.href.startsWith('aside:/location/')) {
       // A temporary title survives sanitizing without allowing authored data-*
       // attributes. Restore the title before wiring the link; the original
       // Markdown label is only presentation/copy metadata, never location data.
@@ -442,14 +590,18 @@ function renderContent(markdown: string, opts: RenderOptions, baseFile?: string,
     return /\]\(\s*<?\\#/.test(token.raw) ? html.replace('href="#', 'href="&#35;') : html;
   };
   renderer.text = (token) => token.type === 'escape' && token.text === '#' ? '&#35;' : renderText(token);
-  const rawHtml = markdownParser.parse(markdown, { async: false, renderer, breaks: style === 'comment' });
+  const prefix = controlId('md');
+  const notes = markdown.includes('[^') ? footnotes(prefix) : undefined;
+  const parser = notes ? new Marked(...markdownExtensions, notes.extension) : markdownParser;
+  const rawHtml = parser.parse(markdown, { async: false, renderer, breaks: source === 'entry' })
+    + (notes?.render(renderer) ?? '');
   // Markdown escapes and HTML entities can display a hash without spelling a
   // reference in the source. Keep those hashes literal through linkification.
   let literalHash = `\uE000aside-literal-${Math.random().toString(36).slice(2)}\uE001`;
   while (rawHtml.includes(literalHash)) literalHash += '\uE002';
   const protectedHtml = rawHtml.replace(/&#(?:0*35(?!\d)|x0*23(?![\da-f]));?|&num;/gi, literalHash);
   const wrapper = el('div', { className: 'rendered-content' });
-  // No data-* attributes: content quoting the app's own markup must not
+  // Allow only the region declaration. Content quoting the app's own markup must not
   // inject nodes the flow's [data-entry-id] anchor and jump queries would find.
   const template = document.createElement('template');
   let allowedUris = defaultMarkdownUriMatcher;
@@ -460,18 +612,19 @@ function renderContent(markdown: string, opts: RenderOptions, baseFile?: string,
   template.innerHTML = DOMPurify.sanitize(protectedHtml, {
     // Authored CSS can inspect private metadata elsewhere in the app DOM and
     // disclose matching values through network requests, without any scripts.
-    ALLOW_DATA_ATTR: false, ADD_TAGS: ['iframe'], FORBID_TAGS: ['style'], FORBID_ATTR: ['srcdoc', 'style'],
+    ALLOW_DATA_ATTR: false, ADD_ATTR: ['data-region'], ADD_TAGS: ['iframe'], FORBID_TAGS: ['style'], FORBID_ATTR: ['srcdoc', 'style'],
     ALLOWED_URI_REGEXP: allowedUris,
   });
   // Process in inert template content: no authored iframe is mounted before
   // its URL is resolved and its privileges are replaced by app-owned defaults.
   for (const authored of template.content.querySelectorAll('iframe')) {
     const src = authored.getAttribute('src') ?? '';
-    const artifact = validArtifactReference(src);
+    const reference = parseResourceUrl(src);
+    const target = reference?.target;
     const local = baseFile ? resolveRelativePath(baseFile, src) : null;
     let url: string | null = null;
     if (!src.includes(literalHash)) {
-      if (artifact) url = opts.artifactFileUrl?.(artifact.id, artifact.filename) ?? null;
+      if (validResource(reference)) url = asideFile(reference, opts);
       else if (local) url = opts.assetFileUrl?.(local) ?? null;
       else if (/^https?:\/\//i.test(src)) {
         try {
@@ -481,8 +634,11 @@ function renderContent(markdown: string, opts: RenderOptions, baseFile?: string,
       }
     }
     if (!url) { authored.remove(); continue; }
-    const filePath = artifact?.filename ? artifactAttachmentRelativePath(artifact.id, artifact.filename) : local ?? undefined;
-    const frame = webpageFrame(authored.getAttribute('title') ?? '', filePath, artifact?.id);
+    const sameInstance = !reference || localResource(reference, opts);
+    const attachment = sameInstance && target?.kind === 'artifact' && target.filename;
+    const filePath = attachment ? artifactAttachmentRelativePath(target.id, attachment)
+      : sameInstance && target?.kind === 'asset' ? target.path : local ?? undefined;
+    const frame = webpageFrame(authored.getAttribute('title') ?? '', filePath, attachment ? target.id : undefined);
     frame.src = url;
     const height = authored.getAttribute('height') ?? '';
     if (/^\d+$/.test(height)) frame.style.height = `${Math.min(2000, Math.max(100, Number(height)))}px`;
@@ -490,10 +646,27 @@ function renderContent(markdown: string, opts: RenderOptions, baseFile?: string,
     opts.onWebpageReady?.(frame);
   }
   wrapper.appendChild(template.content);
+  // Never let repaired HTML or a duplicate ID select an arbitrary region.
+  if (wrapper.querySelector('[data-region]')) {
+    const valid = new Set(source === 'file' ? [] : parseRegions(markdown).regions.map(region => region.id));
+    for (const element of wrapper.querySelectorAll<HTMLElement>('[data-region]')) {
+      if (!valid.has(element.dataset.region!) || !element.matches('div,h1,h2,h3,h4,h5,h6') || element.closest('pre,code,svg')) {
+        element.removeAttribute('data-region');
+      }
+    }
+  }
+  const sections = prepareHeadings(wrapper, prefix, literalHash);
 
   for (const anchor of Array.from(wrapper.querySelectorAll('a[href]'))) {
     if (anchor.closest('pre, code')) continue;
-    const href = anchor.getAttribute('href') ?? '';
+    const destination = anchor.getAttribute('href') ?? '';
+    // An escaped hash can delimit a fragment inside an Aside destination.
+    const href = /^aside:/i.test(destination) ? destination.replaceAll(literalHash, '#') : destination;
+    if (notes && href.startsWith(`#${prefix}-`) && /^#[\w-]+$/.test(href)) {
+      const target = wrapper.querySelector<HTMLElement>(href);
+      if (target) wireNavigationLink(anchor, () => jumpToSection(target));
+      continue;
+    }
     const locationLabel = locationLabels.get(anchor.getAttribute('title') ?? '');
     if (locationLabel) {
       if (locationLabel.title !== null) anchor.setAttribute('title', locationLabel.title);
@@ -508,23 +681,40 @@ function renderContent(markdown: string, opts: RenderOptions, baseFile?: string,
       locationChip(location, locationHandle, anchor as HTMLAnchorElement, locationLabel?.markdown);
       continue;
     }
-    const entity = parseEntityHandle(href);
-    if (entity) {
-      anchor.classList.add('inline-tag', `inline-tag-${entity.type}`);
-      referenceLabel(anchor);
-      if (isActiveRef(opts, entity.type, entity.id)) anchor.classList.add('is-active');
-      const link = anchor as HTMLAnchorElement;
-      link.dataset.refType = entity.type;
-      link.dataset.refId = entity.id;
-      link.title ||= href;
-      anchor.setAttribute('href', referenceHref(entity.type, entity.id, opts));
-      applyRefStatus(link, entity.type, entity.id, opts);
-      wireNavigationLink(anchor, () => opts.onTagClick(entity, link));
+    const date = parseDateHandle(href);
+    if (date) {
+      wireDateLink(anchor as HTMLAnchorElement, date, opts, href, true);
       continue;
     }
-    const artifact = validArtifactReference(href);
-    if (artifact) {
-      wireArtifactLink(anchor, artifact.id, artifact.filename, opts);
+    const resource = parseResourceUrl(href);
+    if (validResourceLink(resource)) {
+      wireAsideLink(anchor as HTMLAnchorElement, resource, href, opts, true);
+      continue;
+    }
+    if (/^aside:/i.test(href)) {
+      anchor.removeAttribute('href');
+      continue;
+    }
+    if (origin && href.startsWith('#')) {
+      // A fragment in an embed addresses the full source, including headings
+      // outside the region. Footnotes above are local to each rendering.
+      // A heading slug computed for a subset need not match its full-document
+      // slug. Link generated permalinks to the explicit region instead.
+      const reference = anchor.classList.contains('heading-link')
+        ? { target: origin.target, region: anchor.parentElement?.dataset.region ?? origin.region }
+        : { target: origin.target, fragment: safeDecode(href.slice(1)) };
+      anchor.setAttribute('href', opts.resourceHref?.(reference) ?? opts.routeHref(resourceRoute(reference)));
+      if (opts.onResourceClick) wireNavigationLink(anchor, () => opts.onResourceClick!(reference));
+      continue;
+    }
+    const section = href.startsWith('#') && sections.get(safeDecode(href.slice(1)));
+    if (section) {
+      const url = (opts.markdownHref ?? '') + href;
+      anchor.setAttribute('href', url);
+      wireNavigationLink(anchor, () => {
+        opts.onSectionClick?.(url);
+        jumpToSection(section);
+      });
       continue;
     }
     const assetPath = baseFile ? resolveRelativePath(baseFile, href) : null;
@@ -534,54 +724,58 @@ function renderContent(markdown: string, opts: RenderOptions, baseFile?: string,
       referenceLabel(anchor);
       setReferenceIcon(anchor, 'content', fileIconState(assetPath), REFERENCE_ICON_SIZE.inline);
       // Real href so copy/middle-click deep-link; in-app handling on plain click.
-      anchor.setAttribute('href', opts.routeHref(buildRoute({ filter: opts.activeFilter, doc: { kind: 'asset', path: assetPath } })));
-      wireNavigationLink(anchor, () => opts.onAssetClick(assetPath));
+      const hash = href.includes('#') ? href.slice(href.indexOf('#')) : '';
+      const route = buildRoute({ filter: opts.activeFilter, doc: { kind: 'asset', path: assetPath } });
+      anchor.setAttribute('href', opts.routeHref(route) + hash);
+      wireNavigationLink(anchor, () => hash ? opts.onAssetClick(assetPath, hash) : opts.onAssetClick(assetPath));
     } else if (/^https?:/i.test(href)) {
       anchor.setAttribute('target', '_blank');
       anchor.setAttribute('rel', 'noopener');
     }
   }
 
-  for (const img of Array.from(wrapper.querySelectorAll('img[src]'))) {
-    if (img.closest('pre, code')) continue;
-    const src = img.getAttribute('src') ?? '';
-    if (src.includes(literalHash)) continue;
-    const artifact = validArtifactReference(src);
-    if (!artifact) continue;
-    (img as HTMLImageElement).dataset.artifactHandle = artifactHandle(artifact.id, artifact.filename);
-    const url = opts.artifactFileUrl?.(artifact.id, artifact.filename);
-    if (url) img.setAttribute('src', url);
-    else img.removeAttribute('src');
-  }
-
-  // Local media uses the containing file's instance, independent of the
-  // browser view path. External URLs retain their authored destination.
+  // Local media is read relative to the containing file; qualified resources
+  // retain their named instance and never register with this preview's SDK.
+  const embeds: [HTMLImageElement, ResourceUrl][] = [];
   for (const media of Array.from(wrapper.querySelectorAll('img[src], video[src], audio[src], source[src], track[src], video[poster]'))) {
     if (media.closest('pre, code')) continue;
     for (const attribute of ['src', 'poster']) {
       const authored = media.getAttribute(attribute);
-      if (!authored || authored.includes(literalHash) || validArtifactReference(authored)) continue;
-      const local = baseFile ? resolveRelativePath(baseFile, authored) : null;
-      if (!local) continue;
-      const url = opts.assetFileUrl?.(local);
-      if (url) media.setAttribute(attribute, url);
-      else media.removeAttribute(attribute);
+      if (!authored || authored.includes(literalHash)) continue;
+      const reference = parseResourceUrl(authored);
+      if (validResource(reference)) {
+        if (reference.region !== undefined) {
+          media.removeAttribute(attribute);
+          if (media instanceof HTMLImageElement && validResourceLink(reference)) embeds.push([media, reference]);
+          continue;
+        }
+        if (reference.target.kind === 'artifact' && media instanceof HTMLImageElement && localResource(reference, opts)) {
+          media.dataset.artifactHandle = artifactHandle(reference.target.id, reference.target.filename);
+        }
+        const url = asideFile(reference, opts);
+        if (url) media.setAttribute(attribute, url);
+        else media.removeAttribute(attribute);
+      } else if (/^aside:/i.test(authored)) media.removeAttribute(attribute);
+      else {
+        const local = baseFile ? resolveRelativePath(baseFile, authored) : null;
+        if (!local) continue;
+        const url = opts.assetFileUrl?.(local);
+        if (url) media.setAttribute(attribute, url);
+        else media.removeAttribute(attribute);
+      }
     }
   }
 
-  // Work on text nodes after Markdown parsing, so code and link labels retain
-  // their authored content and cannot become nested links.
-  const artifactMentions = (text: string) => Array.from(text.matchAll(INLINE_ARTIFACT_RE)).flatMap(match => {
-    const handle = match[0].replace(/[.,;:!?]+$/g, '');
-    const ref = handle.includes(literalHash) ? undefined : validArtifactReference(handle);
-    return ref ? [{ ref, index: match.index, length: handle.length }] : [];
-  });
-  // Each pass skips the chips of the passes before it, so their order matters.
-  replaceMentions(wrapper, artifactMentions, ({ ref }) => artifactLink(ref.id, ref.filename, opts));
-  replaceMentions(wrapper, entityMentions, ({ ref }) => refChip(ref.type, ref.id, opts, `inline-tag inline-tag-${ref.type}`), false);
-  replaceMentions(wrapper, dateMentions, ({ ref }) => {
+  // Work on prose text nodes after parsing; code and link labels stay literal.
+  replaceMentions(wrapper, matchResourceUrls, ({ url, raw }) => {
+    if (!validResourceLink(url)) return el('span', { className: 'literal-reference', textContent: raw });
     const anchor = el('a');
-    wireDateLink(anchor, ref, opts);
+    wireAsideLink(anchor, url, raw, opts);
+    return anchor;
+  }, false);
+  replaceMentions(wrapper, dateMentions, ({ ref, url }) => {
+    const anchor = el('a');
+    wireDateLink(anchor, ref, opts, url);
     return anchor;
   });
   replaceMentions(wrapper, locationMentions, ({ ref, handle }) => locationChip(ref, handle));
@@ -600,6 +794,8 @@ function renderContent(markdown: string, opts: RenderOptions, baseFile?: string,
   }
   prepareDiagrams(wrapper);
   prepareWideBlocks(wrapper);
+  // Expand last so the host never processes the source's markup a second time.
+  for (const [image, reference] of embeds) embedRegion(image, reference, opts, !!origin);
   return wrapper;
 }
 
@@ -773,7 +969,8 @@ export function renderEntry(
     body.appendChild(tagRow);
   }
 
-  const content = renderContent(entry.content, opts, weekFilePath(entry.weekFile), 'comment');
+  const content = renderContent(entry.content, { ...opts, markdownHref: referenceHref('entry', entry.meta.created, opts) },
+    weekFilePath(entry.weekFile), 'entry');
   content.classList.add('entry-content');
   if (!projectIds.length && !actionIds.length) {
     const first = firstEntryContent(content);
@@ -1473,7 +1670,7 @@ export function renderInstanceDetail(
   census.appendChild(renderFoldSection('Stats', null, true, renderFields(data.stats, opts)));
   container.appendChild(census);
 
-  if (body) container.appendChild(detailBody(body, opts, 'aside.md'));
+  if (body) container.appendChild(detailBody(body, opts, 'aside.md', 'file'));
   return container;
 }
 
@@ -1591,7 +1788,7 @@ function renderRelatedSections(rel: EntityRelations, opts: RenderOptions): HTMLE
 }
 
 // The entry detail page: an entry's full content plus its links. Reached by
-// the #entry/<id> URL — in-app entry references jump in the flow instead.
+// the entry detail URL — in-app entry references jump in the flow instead.
 export function renderEntryDetail(entry: Entry, opts: RenderOptions, rel?: EntityRelations): HTMLElement {
   const container = el('div', { className: 'entity-view entry-detail' });
   if (!opts.omitContextHeader) {
@@ -1599,7 +1796,7 @@ export function renderEntryDetail(entry: Entry, opts: RenderOptions, rel?: Entit
     bindDisplay(title.querySelector<HTMLElement>('.entity-title-label')!, opts, (node, current) => setDisplayText(node, current.resolveName('entry', entry.meta.created)));
     container.appendChild(title);
   }
-  container.appendChild(detailBody(entry.content, opts, weekFilePath(entry.weekFile), 'comment'));
+  container.appendChild(detailBody(entry.content, opts, weekFilePath(entry.weekFile), 'entry'));
   if (rel) container.appendChild(renderRelatedSections(rel, opts));
   return container;
 }
@@ -1637,14 +1834,13 @@ function fullPageHtml(preview: HTMLElement, details: HTMLElement): HTMLElement {
 }
 
 function artifactBacklink(handle: string, opts: RenderOptions): HTMLElement {
-  const artifact = validArtifactReference(handle);
+  const artifact = parseArtifactHandle(handle);
   if (artifact) {
     return artifactLink(artifact.id, artifact.filename, opts, undefined, 'row');
   }
-  const ref = /^#(project|action|entry)\/(.+)$/.exec(handle);
-  if (!ref) return el('span', { textContent: handle });
-  const type = ref[1] as 'project' | 'action' | 'entry';
-  const id = ref[2];
+  const target = parseResourceUrl(handle)?.target;
+  if (!target || (target.kind !== 'project' && target.kind !== 'action' && target.kind !== 'entry')) return el('span', { textContent: handle });
+  const { kind: type, id } = target;
   const anchor = refChip(type, id, opts, `ref-row ref-row-${type}`);
   anchor.title = handle;
   return anchor;
@@ -1730,7 +1926,7 @@ function renderAssetBody(path: string, content: AssetContent, opts: RenderOption
   };
   switch (content.kind) {
     case 'markdown':
-      return detailBody(stripFrontMatter ? splitFrontMatter(content.text).body : content.text, opts, path);
+      return detailBody(stripFrontMatter ? splitFrontMatter(content.text).body : content.text, opts, path, 'file');
     case 'text': {
       const pre = el('pre', { className: 'asset-plain detail-body' });
       pre.appendChild(el('code', { textContent: content.text }));

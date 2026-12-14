@@ -7,6 +7,7 @@ import {
   assertArtifactId, assertAttachmentFilename, extractArtifactReferences,
   artifactContentFilename, collectArtifactReferenceSources, listArtifactAttachments,
 } from '../src/core/artifact.js';
+import { entityKey } from '../src/core/record-reference.js';
 import { parseArtifactFile } from '../src/core/parser.js';
 import { readInstanceData } from '../src/core/reader.js';
 import { contentAttachmentPath } from '../src/core/content-attachment.js';
@@ -23,7 +24,7 @@ describe('artifact handles', () => {
   it('derives enforced storage and accepts Unicode IDs', () => {
     expect(artifactFilePath('/data', plan)).toBe('/data/artifacts/2026/2026-10-02-plan.md');
     expect(artifactAttachmentPath('/data', plan, 'Desktop 2.png')).toBe('/data/artifacts/2026/2026-10-02-plan/Desktop 2.png');
-    expect(artifactHandle('2026-10-02-设计', '图.png')).toBe('#artifact/2026-10-02-设计/%E5%9B%BE.png');
+    expect(artifactHandle('2026-10-02-设计', '图.png')).toBe('aside:/artifact/2026-10-02-%E8%AE%BE%E8%AE%A1/%E5%9B%BE.png');
   });
 
   it('selects file content only for an empty body and one indexed attachment', () => {
@@ -51,7 +52,7 @@ describe('artifact handles', () => {
   });
 
   it('extracts bare, link and image targets with exact filenames', () => {
-    expect(extractArtifactReferences(`See #artifact/${plan}. [Plan](#artifact/${guide}) ![Shot](#artifact/${plan}/Desktop(2).png) [PDF](<#artifact/${plan}/final draft.pdf>) [Encoded](#artifact/${plan}/hello%20world.pdf) [Punctuation](#artifact/${plan}/report!.pdf)`)).toEqual([
+    expect(extractArtifactReferences(`See aside:/artifact/${plan}. [Plan](aside:/artifact/${guide}) ![Shot](aside:/artifact/${plan}/Desktop(2).png) [PDF](<aside:/artifact/${plan}/final%20draft.pdf>) [Encoded](aside:/artifact/${plan}/hello%20world.pdf) [Punctuation](aside:/artifact/${plan}/report!.pdf)`)).toEqual([
       { id: guide },
       { id: plan, filename: 'Desktop(2).png' },
       { id: plan, filename: 'final draft.pdf' },
@@ -63,25 +64,25 @@ describe('artifact handles', () => {
 
   it('ignores code, escaped mentions and external URL fragments', () => {
     const md = [
-      `\`#artifact/${plan}\``,
-      `\`\`literal \` #artifact/${plan}\`\``,
-      '```md', `#artifact/${plan}`, '```',
-      '~~~~', `#artifact/${plan}`, '~~~~',
-      '> ```md', `> #artifact/${plan}`, '> ```',
-      '- ```md', `  #artifact/${plan}`, '  ```',
-      `\`\`literal \` #artifact/${plan} \`\``,
+      `\`aside:/artifact/${plan}\``,
+      `\`\`literal \` aside:/artifact/${plan}\`\``,
+      '```md', `aside:/artifact/${plan}`, '```',
+      '~~~~', `aside:/artifact/${plan}`, '~~~~',
+      '> ```md', `> aside:/artifact/${plan}`, '> ```',
+      '- ```md', `  aside:/artifact/${plan}`, '  ```',
+      `\`\`literal \` aside:/artifact/${plan} \`\``,
       '', // Indented code cannot interrupt the preceding paragraph.
-      `    #artifact/${plan}`,
-      `\\#artifact/${plan}`,
-      `[external](https://example.com/#artifact/${plan})`,
-      `https://example.com/#artifact/${plan}`,
-      `#artifact/${guide}`,
+      `    aside:/artifact/${plan}`,
+      `\\aside:/artifact/${plan}`,
+      `[external](https://example.com/aside:/artifact/${plan})`,
+      `https://example.com/aside:/artifact/${plan}`,
+      `aside:/artifact/${guide}`,
     ].join('\n');
     expect(extractArtifactReferences(md)).toEqual([{ id: guide }]);
   });
 
   it('retains malformed candidates for validation', () => {
-    expect(extractArtifactReferences('#artifact/../x [Nested](#artifact/2026-10-02-plan/a/b)')).toEqual([
+    expect(extractArtifactReferences('aside:/artifact/../x [Nested](aside:/artifact/2026-10-02-plan/a/b)')).toEqual([
       { id: plan, filename: 'a/b' }, { id: '..', filename: 'x' },
     ]);
   });
@@ -92,8 +93,8 @@ describe('artifact handles', () => {
       '- ```md\n  code\n',
       '- Item\n\n  ```md\n  code\n',
       '- Item\n  - Nested\n\n    ```md\n    code\n',
-    ]) expect(extractArtifactReferences(`${code}\n#artifact/${plan}`)).toEqual([{ id: plan }]);
-    expect(extractArtifactReferences(`<code>#artifact/${plan}</code>\n<pre class="sample">#artifact/${plan}</pre>\n#artifact/${guide}`)).toEqual([{ id: guide }]);
+    ]) expect(extractArtifactReferences(`${code}\naside:/artifact/${plan}`)).toEqual([{ id: plan }]);
+    expect(extractArtifactReferences(`<code>aside:/artifact/${plan}</code>\n<pre class="sample">aside:/artifact/${plan}</pre>\naside:/artifact/${guide}`)).toEqual([{ id: guide }]);
   });
 });
 
@@ -208,18 +209,18 @@ describe('artifact reading and relationships', () => {
       [guide, record('Guide', '2026-10-01T10:00')],
       ['2026-10-01-unrelated', record('Other', '2026-10-01T10:00', '', ['missing.md'])],
     ]);
-    write(artifactAttachmentPath(dir, plan, 'notes.md'), `[Guide](#artifact/${guide}/more.md)`);
-    write(artifactAttachmentPath(dir, guide, 'more.md'), `#artifact/${plan}/notes.md`);
-    write(artifactAttachmentPath(dir, guide, 'unreferenced.md'), '#artifact/missing');
-    const result = collectArtifactReferenceSources(dir, [{ handle: `#entry/2026-10-02T11:00`, markdown: `#artifact/${plan}` }], artifacts);
+    write(artifactAttachmentPath(dir, plan, 'notes.md'), `[Guide](aside:/artifact/${guide}/more.md)`);
+    write(artifactAttachmentPath(dir, guide, 'more.md'), `aside:/artifact/${plan}/notes.md`);
+    write(artifactAttachmentPath(dir, guide, 'unreferenced.md'), 'aside:/artifact/missing');
+    const result = collectArtifactReferenceSources(dir, [{ handle: `aside:/entry/2026-10-02T11:00`, markdown: `aside:/artifact/${plan}` }], artifacts);
     expect(result.issues).toEqual([]);
-    expect(result.sources.map(source => source.handle)).toEqual(['#entry/2026-10-02T11:00']);
+    expect(result.sources.map(source => source.handle)).toEqual(['aside:/entry/2026-10-02T11:00']);
     expect(result.attachments).toEqual([artifactHandle(plan, 'notes.md')]);
   });
 
   it('supports opaque preflight imports and reports missing files and symlinks', () => {
     const artifacts = new Map([[plan, record('Plan', '2026-10-02T10:00')]]);
-    const sources = [{ handle: `#artifact/${plan}`, markdown: `[Notes](#artifact/${plan}/notes.md)` }];
+    const sources = [{ handle: `aside:/artifact/${plan}`, markdown: `[Notes](aside:/artifact/${plan}/notes.md)` }];
     const overlay = new Map<string, Uint8Array | null>([[artifactHandle(plan, 'notes.md'), new TextEncoder().encode('Latest text')]]);
     expect(collectArtifactReferenceSources(dir, sources, artifacts, overlay).issues).toEqual([]);
     expect(collectArtifactReferenceSources(dir, sources, artifacts).issues).toHaveLength(1);
@@ -240,7 +241,7 @@ describe('artifact reading and relationships', () => {
       [guide, record('Guide', '2026-10-01T10:00')],
     ]);
     const handle = artifactHandle(plan, 'notes.md');
-    const markdown = `---\nrelated: "#artifact/2026-10-02-missing"\n---\n\n#artifact/${guide}`;
+    const markdown = `---\nrelated: "aside:/artifact/2026-10-02-missing"\n---\n\naside:/artifact/${guide}`;
     const sources = [{ handle: artifactHandle(plan), markdown: `[Notes](${handle})` }];
     write(artifactAttachmentPath(dir, plan, 'notes.md'), markdown);
     const overlay = new Map([[handle, new TextEncoder().encode(markdown)]]);
@@ -274,19 +275,19 @@ describe('artifact reading and relationships', () => {
     store.saveArtifact(plan, {name: 'Plan', created: '2026-10-02T10:00'}, 'Plan', artifactFilePath(dir, plan));
     const projectId = '2026-10-02-project';
     const entryId = '2026-10-02T11:00';
-    const content = `#artifact/${plan}/missing.pdf`;
+    const content = `aside:/artifact/${plan}/missing.pdf`;
     store.saveProject(projectId, {name: 'Project', created: '2026-10-02T10:00'}, content, join(dir, 'projects/2026', `${projectId}.md`));
     const weekly = `---\nweek: 40\nweek_start: 2026-09-28\nweek_end: 2026-10-04\n---\n\n---\n\x60\x60\x60entry\ncreated: ${entryId}\nprojects: [${projectId}]\n\x60\x60\x60\n\n${content}\n`;
     store.saveEntry(entryId, join(dir, 'notes/2026/2026-09-28.md'), weekly);
-    expect(store.getRelations().artifactsByEntity.get(`#entry/${entryId}`)).toBeUndefined();
-    expect(store.getRelations().artifactsByEntity.get(`#project/${projectId}`)).toBeUndefined();
+    expect(store.getRelations().artifactsByEntity.get(entityKey('entry', entryId))).toBeUndefined();
+    expect(store.getRelations().artifactsByEntity.get(entityKey('project', projectId))).toBeUndefined();
     expect(store.getProjectsForArtifact(plan)).toEqual([]);
     expect(store.getArtifactBacklinks(plan)).toEqual([]);
     expect(store.getReferencedArtifactFiles()).toEqual([artifactHandle(plan, 'missing.pdf')]);
     expect(store.getIssues().some(issue => issue.code === 'artifact_attachment_read_error' && issue.message.includes('missing.pdf'))).toBe(true);
     write(artifactAttachmentPath(dir, plan, 'missing.pdf'), new Uint8Array([255]));
     store.rebuild();
-    expect(store.getRelations().artifactsByEntity.get(`#entry/${entryId}`)).toEqual([plan]);
+    expect(store.getRelations().artifactsByEntity.get(entityKey('entry', entryId))).toEqual([plan]);
     expect(store.getProjectsForArtifact(plan)).toEqual([projectId]);
     expect(store.getArtifactBacklinks(plan)).toEqual([]);
     expect(store.getIssues()).toEqual([]);
@@ -294,20 +295,20 @@ describe('artifact reading and relationships', () => {
 
   it('refreshes backlinks and project/action associations immediately on all entity writes', () => {
     store = new Store(dir);
-    store.saveArtifact(plan, { name: 'Plan', created: '2026-10-02T10:00' }, `#artifact/${plan}`, artifactFilePath(dir, plan));
+    store.saveArtifact(plan, { name: 'Plan', created: '2026-10-02T10:00' }, `aside:/artifact/${plan}`, artifactFilePath(dir, plan));
     store.addIndexEntry('artifacts', artifactFilePath(dir, plan), plan, 'Current plan');
-    store.saveProject('project', { name: 'Project', created: '2026-10-02T09:00' }, `#artifact/${plan} #artifact/${plan}`, join(dir, 'projects', '2026', 'project.md'));
-    store.saveAction('action', { name: 'Action', created: '2026-10-02T09:00' }, `#artifact/${plan}`, join(dir, 'actions', '2026', 'action.md'));
-    const content = `#artifact/${plan}`;
+    store.saveProject('project', { name: 'Project', created: '2026-10-02T09:00' }, `aside:/artifact/${plan} aside:/artifact/${plan}`, join(dir, 'projects', '2026', 'project.md'));
+    store.saveAction('action', { name: 'Action', created: '2026-10-02T09:00' }, `aside:/artifact/${plan}`, join(dir, 'actions', '2026', 'action.md'));
+    const content = `aside:/artifact/${plan}`;
     const weekly = `---\nweek: 40\nweek_start: 2026-09-28\nweek_end: 2026-10-04\n---\n\n---\n\`\`\`entry\ncreated: 2026-10-02T11:00\nprojects: [tagged-project]\nactions: [tagged-action]\n\`\`\`\n\n${content}\n`;
     store.saveEntry('2026-10-02T11:00', join(dir, 'notes', '2026', '2026-09-28.md'), weekly);
     expect(store.getProjectsForArtifact(plan)).toEqual(['tagged-project', 'project']);
     expect(store.getActionsForArtifact(plan)).toEqual(['tagged-action', 'action']);
-    expect(store.getArtifactBacklinks(plan)).toEqual(['#project/project', '#entry/2026-10-02T11:00', '#action/action']);
+    expect(store.getArtifactBacklinks(plan)).toEqual(['aside:/project/project', 'aside:/entry/2026-10-02T11:00', 'aside:/action/action']);
     store.saveProject('project', { name: 'Project', created: '2026-10-02T09:00' }, '', join(dir, 'projects', '2026', 'project.md'));
     expect(store.getProjectsForArtifact(plan)).toEqual(['tagged-project']);
     store.rebuild();
-    expect(store.getArtifactBacklinks(plan)).toEqual(['#entry/2026-10-02T11:00', '#action/action']);
+    expect(store.getArtifactBacklinks(plan)).toEqual(['aside:/entry/2026-10-02T11:00', 'aside:/action/action']);
     expect(store.getArtifactIndex()).toEqual([{ id: plan, description: 'Current plan' }]);
   });
 
@@ -315,20 +316,20 @@ describe('artifact reading and relationships', () => {
     write(artifactAttachmentPath(dir, guide, 'brief.pdf'), new Uint8Array([1, 2, 3]));
     store = new Store(dir);
     store.saveArtifact(guide, { name: 'Guide', created: '2026-10-01T10:00', attachments: ['brief.pdf'] }, '', artifactFilePath(dir, guide));
-    store.saveArtifact(plan, { name: 'Plan', created: '2026-10-02T10:00' }, `Current Markdown body\n[Missing](#artifact/${plan}/missing.pdf)`, artifactFilePath(dir, plan));
+    store.saveArtifact(plan, { name: 'Plan', created: '2026-10-02T10:00' }, `Current Markdown body\n[Missing](aside:/artifact/${plan}/missing.pdf)`, artifactFilePath(dir, plan));
     store.addIndexEntry('artifacts', artifactFilePath(dir, guide), guide, 'Helpful guide');
     store.addIndexEntry('artifacts', artifactFilePath(dir, plan), plan, 'Latest roadmap');
-    store.saveProject('project', { name: 'Project', created: '2026-10-02T09:00' }, `#artifact/${plan}`, join(dir, 'projects', '2026', 'project.md'));
+    store.saveProject('project', { name: 'Project', created: '2026-10-02T09:00' }, `aside:/artifact/${plan}`, join(dir, 'projects', '2026', 'project.md'));
     const index = handleQueryArtifacts(store, {});
     expect(index.split('\n').slice(0, 7)).toEqual([
       '2 of 2', 'offset: 0', 'limit: 20', 'next_offset: null', '',
-      `#artifact/${plan} — Latest roadmap`, `#artifact/${guide} — Helpful guide`,
+      `aside:/artifact/${plan} — Latest roadmap`, `aside:/artifact/${guide} — Helpful guide`,
     ]);
     expect(index).toContain('1 parsing issue');
     expect(index).toContain('data loaded best-effort; run validate for detail');
     expect(index).toContain('missing.pdf');
     expect((await handleQueryArtifacts(store, { projects: ['project'], search: 'roadmap', detail: 'full' }))).toContain('Current Markdown body');
-    expect(handleQueryArtifacts(store, { projects: [], detail: 'metadata' })).toContain(`target: #artifact/${guide}/brief.pdf`);
+    expect(handleQueryArtifacts(store, { projects: [], detail: 'metadata' })).toContain(`target: aside:/artifact/${guide}/brief.pdf`);
     expect(handleQueryArtifacts(store, { created_from: '2026-10-02', created_to: '2026-10-02' })).toContain('1 of 1');
     expect(handleQueryArtifacts(store, { ids: [] })).toContain('ids was an empty list, which matches nothing');
     expect(handleQueryArtifacts(store, { offset: 1, limit: 1 })).toContain('1 of 2');
@@ -339,7 +340,7 @@ describe('artifact reading and relationships', () => {
 
   it('tracks selected filenames even when their artifact has not been created', () => {
     store = new Store(dir);
-    store.saveProject('project', { name: 'Project', created: '2026-10-02T09:00' }, `[Future](#artifact/${plan}/notes%20v2.md)`, join(dir, 'projects', '2026', 'project.md'));
+    store.saveProject('project', { name: 'Project', created: '2026-10-02T09:00' }, `[Future](aside:/artifact/${plan}/notes%20v2.md)`, join(dir, 'projects', '2026', 'project.md'));
     expect(store.getReferencedArtifactFiles()).toEqual([artifactHandle(plan, 'notes v2.md')]);
     const returned = store.getReferencedArtifactFiles();
     expect(() => {returned.length = 0;}).toThrow(TypeError);
@@ -349,7 +350,7 @@ describe('artifact reading and relationships', () => {
   it('watches selected target files for availability without discovering references from bytes', async () => {
     const notes = artifactAttachmentPath(dir, plan, 'notes v2.md');
     write(notes, 'Original content');
-    write(artifactAttachmentPath(dir, plan, 'unreferenced.md'), '#artifact/2026-10-02-missing');
+    write(artifactAttachmentPath(dir, plan, 'unreferenced.md'), 'aside:/artifact/2026-10-02-missing');
     write(artifactAttachmentPath(dir, plan, 'large.bin'), new Uint8Array([1, 2, 3]));
     store = new Store(dir);
     store.saveArtifact(guide, { name: 'Guide', created: '2026-10-01T10:00' }, '', artifactFilePath(dir, guide));

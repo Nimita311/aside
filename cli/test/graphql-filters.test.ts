@@ -122,6 +122,9 @@ describe('GraphQL record filters', () => {
     ['projects', 'ended range', { endedFrom: '2026-04-01', endedTo: '2026-05-01' }, ['proj-beta']],
     ['projects', 'OPEN status', { status: 'OPEN' }, ['proj-gamma', 'proj-alpha']],
     ['projects', 'CLOSED status', { status: 'CLOSED' }, ['proj-beta']],
+    ['projects', 'any listed status', { status: ['OPEN', 'CLOSED'] }, PROJECTS],
+    ['projects', 'empty status', { status: [] }, []],
+    ['projects', 'null status', { status: null }, PROJECTS],
     ['projects', 'body regex', { regex: 'experimental' }, ['proj-gamma']],
     ['projects', 'name regex', { regex: 'Gamma Project' }, ['proj-gamma']],
     ['projects', 'description regex', { regex: 'flagship' }, ['proj-alpha']],
@@ -139,6 +142,17 @@ describe('GraphQL record filters', () => {
     const result = await page(root, where);
     expect(result.nodes.map(node => node.id)).toEqual(expected);
     expect(result).toMatchObject({ offset: 0, count: expected.length, totalCount: expected.length });
+  });
+
+  it('uses the same project status list on roots, relationships and search', async () => {
+    const result = await run(`query($states: [ProjectStatus!]) {
+      projects(where: {status: $states}) { nodes { id } }
+      action(id: "action-one") { projects(where: {status: $states}) { nodes { id } } }
+      search(where: {projects: {status: $states}}) { nodes { id } }
+    }`, {states: ['CLOSED', 'CLOSED']});
+    expect(result.errors).toBeUndefined();
+    const page = {nodes: [{id: 'proj-beta'}]};
+    expect(result.data).toEqual({projects: page, action: {projects: page}, search: page});
   });
 
   it('lets an omitted relationship filter differ from an empty one', async () => {
@@ -236,13 +250,13 @@ describe('GraphQL record filters', () => {
     const { data } = await run(`{
       actions(where: {ids: ["action-two"]}) { nodes { id name created scheduled deadline status body } }
       projects(where: {ids: ["proj-alpha"]}) { nodes { id name status ended body relatedProjects { nodes { direction outgoingDescription project { id } } } } }
-      entries(where: {ids: ["2026-05-05T11:00"]}) { nodes { id projects { nodes { id } } actions { nodes { id } } } }
+      entries(where: {ids: ["2026-05-05T11:00"]}) { nodes { id projects { nodes { project { id } } } actions { nodes { action { id } } } } }
     }`);
     expect(data).toEqual({
       actions: { nodes: [{ id: 'action-two', name: 'Review documents', created: '2026-04-22', scheduled: '2026-05-10', deadline: '2026-05-15', status: 'SCHEDULED', body: 'Review all pending documents for accuracy.' }] },
       projects: { nodes: [{ id: 'proj-alpha', name: 'Alpha Project', status: 'OPEN', ended: null, body: 'The alpha project is our main initiative.',
         relatedProjects: { nodes: [{ direction: 'OUTGOING', outgoingDescription: 'Sibling project', project: { id: 'proj-beta' } }] } }] },
-      entries: { nodes: [{ id: '2026-05-05T11:00', projects: { nodes: [{ id: 'proj-alpha' }] }, actions: { nodes: [{ id: 'action-three' }] } }] },
+      entries: { nodes: [{ id: '2026-05-05T11:00', projects: { nodes: [{ project: { id: 'proj-alpha' } }] }, actions: { nodes: [{ action: { id: 'action-three' } }] } }] },
     });
   });
 

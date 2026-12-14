@@ -150,9 +150,9 @@ describe.skipIf(!existsSync(bundle))('bundled MCP GraphQL mode', () => {
     const action = result.data.capture.createdActions[0].id;
     const project = result.data.capture.createdProjects[0].id;
     const context = await read('query', `query($id: ID!) {
-      project(id: $id) { id actions { nodes { id entries { nodes { content } } } } }
+      project(id: $id) { id actions { nodes { id entries { nodes { entry { content } } } } } }
     }`, { id: project });
-    expect(context.data.project.actions.nodes[0]).toEqual({ id: action, entries: { nodes: [{ content: 'Connected context' }] } });
+    expect(context.data.project.actions.nodes[0]).toEqual({ id: action, entries: { nodes: [{ entry: { content: 'Connected context' } }] } });
     const saved = await read('query', 'query($ids: [ID!]) { actions(where: {ids: $ids}) { nodes { id name } } }', { ids: [action] });
     expect(saved.data.actions.nodes).toEqual([{ id: action, name: 'GraphQL action' }]);
     expect(readFileSync(join(dir, 'actions', action.slice(0, 4), `${action}.md`), 'utf8')).toContain('name: GraphQL action');
@@ -234,12 +234,12 @@ describe.skipIf(!existsSync(bundle))('bundled MCP GraphQL mode', () => {
     }`);
     expect(created.isError).toBe(false);
     const {entry: {id: entry, filePath: entryPath}, createdProjects: [{id: overview}, {id: detail, filePath: detailPath}]} = created.data.capture;
-    const overviewHandle = `#project/${overview}`;
+    const overviewHandle = `aside:/project/${overview}`;
     const backlinkFields = 'count totalCount offset nodes {sourceKind handle filePath field targetHandle}';
     const updated = await read('mutate', `mutation {
-      outgoing: updateProject(id: "${overview}", input: {relatedProjects: {upsert: [{project: "${detail}", description: "Discover detail"}]}}) { project { id } }
-      incoming: updateProject(id: "${detail}", input: {relatedProjects: {upsert: [{project: "${overview}", description: "Discover overview"}]}}) { project { id } }
-      updateEntry(id: "${entry}", input: {content: "#project/${overview}"}) { entry { id } }
+      outgoing: updateProject(id: "${overview}", input: {relatedProjects: {upsert: [{projectId: "${detail}", description: "Discover detail"}]}}) { project { id } }
+      incoming: updateProject(id: "${detail}", input: {relatedProjects: {upsert: [{projectId: "${overview}", description: "Discover overview"}]}}) { project { id } }
+      updateEntry(id: "${entry}", input: {content: "aside:/project/${overview}"}) { entry { id } }
     }`);
     expect(updated.isError).toBe(false);
     const linked = await read('query', `{
@@ -249,7 +249,9 @@ describe.skipIf(!existsSync(bundle))('bundled MCP GraphQL mode', () => {
       }
       entry(id: "${entry}") { links { count totalCount nodes { __typename ... on Project { id } } } }
       backlinks(handle: "${overviewHandle}") {handle complete issue ${backlinkFields}}
-      secondPage: backlinks(handle: "${overviewHandle}", offset: 1, limit: 1) {${backlinkFields}}
+      secondPage: managedBacklinks(handle: "${overviewHandle}", offset: 1, limit: 1) {
+        targetHandle count totalCount offset nodes {sourceKind sourceHandle filePath field targetHandle}
+      }
     }`);
     expect(linked.isError).toBe(false);
     expect(linked.data.project.relatedProjects).toEqual({count: 1, totalCount: 1, nodes: [{project: {id: detail}, direction: 'BIDIRECTIONAL', outgoingDescription: 'Discover detail', incomingDescription: 'Discover overview'}]});
@@ -258,11 +260,13 @@ describe.skipIf(!existsSync(bundle))('bundled MCP GraphQL mode', () => {
     const managed = linked.data.backlinks;
     expect(managed).toMatchObject({handle: overviewHandle, complete: true, issue: null, offset: 0, count: 3, totalCount: 3});
     expect(managed.nodes).toEqual(expect.arrayContaining([
-      {sourceKind: 'ENTRY', handle: `#entry/${entry}`, filePath: entryPath, field: 'content', targetHandle: overviewHandle},
-      {sourceKind: 'ENTRY', handle: `#entry/${entry}`, filePath: entryPath, field: 'projects', targetHandle: overviewHandle},
-      {sourceKind: 'PROJECT', handle: `#project/${detail}`, filePath: detailPath, field: 'related_projects', targetHandle: overviewHandle},
+      {sourceKind: 'ENTRY', handle: `aside:/entry/${entry}`, filePath: entryPath, field: 'content', targetHandle: overviewHandle},
+      {sourceKind: 'ENTRY', handle: `aside:/entry/${entry}`, filePath: entryPath, field: 'projects', targetHandle: overviewHandle},
+      {sourceKind: 'PROJECT', handle: `aside:/project/${detail}`, filePath: detailPath, field: 'related_projects', targetHandle: overviewHandle},
     ]));
-    expect(linked.data.secondPage).toEqual({offset: 1, count: 1, totalCount: 3, nodes: managed.nodes.slice(1, 2)});
+    const {handle: sourceHandle, ...reference} = managed.nodes[1];
+    expect(linked.data.secondPage).toEqual({targetHandle: overviewHandle, offset: 1, count: 1, totalCount: 3,
+      nodes: [{...reference, sourceHandle}]});
 
     const blocked = await read('mutate', `mutation($id: ID!) {deleteProject(id: $id) {deleted backlinks {${backlinkFields}}}}`, {id: overview});
     expect(blocked.isError).toBe(true);
@@ -304,7 +308,7 @@ describe.skipIf(!existsSync(bundle))('bundled MCP GraphQL mode', () => {
       withAttachments: {totalCount: 2, nodes: [{targetHandle: artifact.handle}, {targetHandle: attachment.handle}]},
       attachment: {totalCount: 1, nodes: [{targetHandle: attachment.handle}]},
     });
-    const fields = 'backlinks {totalCount nodes {handle filePath field targetHandle}}';
+    const fields = 'backlinks: managedBacklinks {totalCount nodes {handle: sourceHandle filePath field targetHandle}}';
     const inspect = await read('query', `query($id: ID!) {recordDeletionCheck(kind: ARTIFACT, id: $id) { ${fields} }}`, {id: artifact.id});
     expect(inspect.isError).toBe(false);
     expect(inspect.data.recordDeletionCheck.backlinks).toMatchObject({totalCount: 2, nodes: [
@@ -390,7 +394,7 @@ describe.skipIf(!existsSync(bundle))('bundled MCP GraphQL mode', () => {
     expect(calendar.extensions.mutations[0].operation).toBe('requestCalendarAccess');
     const invalidShow = await read('mutate', 'mutation { show(input: {detail: true}) { url outcome } }');
     expect(invalidShow.isError).toBe(true);
-    expect(invalidShow.errors[0].message).toContain('pass project or action');
+    expect(invalidShow.errors[0].message).toContain('requires a project ID or an action ID');
     const mutationType = await read('query', '{ __type(name: "Mutation") { fields { name } } }');
     expect(mutationType.data.__type.fields.map((field: any) => field.name)).toEqual(expect.arrayContaining(['show', 'showUrl', 'requestCalendarAccess']));
   });
@@ -459,10 +463,10 @@ describe.skipIf(!existsSync(bundle))('bundled MCP GraphQL mode', () => {
 
   it('authors instance automation and reads the same configuration back', async () => {
     const edit = 'mutation($automations: AutomationEditsInput!) { updateInstance(input: {automations: $automations}) { instance { automations { totalCount nodes { name } } } } }';
-    const digest = { name: 'digest', schedule: { cron: '0 8 * * *', timezone: 'UTC' }, run: { script: '/usr/bin/true' } };
+    const digest = { name: 'digest', schedule: { cron: '0 8 * * *', timezone: 'UTC' }, execution: { command: '/usr/bin/true' } };
     const created = await read('mutate', edit, { automations: { upsert: [digest] } });
     expect(created.isError).toBe(false);
-    const queried = await read('query', '{ activeInstance { path automations { nodes { name schedule { cron timezone } run { script } } } } }');
+    const queried = await read('query', '{ activeInstance { path automations { nodes { name schedule { cron timezone } execution { command } } } } }');
     expect(queried.data.activeInstance.automations.nodes).toEqual([digest]);
     expect(readFileSync(join(dir, 'aside.md'), 'utf8')).toContain('automations:');
     const changed = await read('mutate', 'mutation { updateInstance(input: {automations: {set: []}}) { instance { automations { totalCount nodes { name } } } } }');

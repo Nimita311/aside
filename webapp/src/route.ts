@@ -3,8 +3,9 @@ import { encodeRoutePath, encodeRouteSegment, safeDecode } from '../lib/types';
 import { isEntryTimestamp } from './entity-reference';
 import { assertArtifactId, assertAttachmentFilename } from '../../cli/src/core/artifact-reference';
 import { canonicalEntrySource } from './entry-source-reference';
+import { formatResourcePath, parseResourcePath, type ResourceTarget } from '../../cli/src/core/resource-url';
 import type { TimestampRange } from '../../cli/src/core/timestamp-range';
-import { dateHandle, parseDateHandle, type DateReference } from './date-reference';
+import { DATE_URL_PREFIX, dateHandle, parseDateHandle, type DateReference } from './date-reference';
 
 // URL route <-> view-state mapping, kept DOM-free so it can be unit-tested.
 //
@@ -42,9 +43,15 @@ import { dateHandle, parseDateHandle, type DateReference } from './date-referenc
 // path outright, and an asset path is always the route's tail, so raw slashes
 // stay unambiguous.
 
-// A document open in the reader: the filtered entity's detail (its complete
-// record), an artifact handle, or an asset file identified by its root-relative path.
-export type DocRef = { kind: 'detail' } | { kind: 'asset'; path: string } | { kind: 'artifact'; id: string; filename?: string };
+export type InspectionTarget = Extract<ResourceTarget, { kind: 'automation' | 'delegation' | 'automation-run' | 'occurrence' }>;
+
+export function isInspectionTarget(target: ResourceTarget): target is InspectionTarget {
+  return target.kind === 'automation' || target.kind === 'delegation' || target.kind === 'automation-run' || target.kind === 'occurrence';
+}
+
+// A complete record, artifact, supporting file, or resource inspection open in the reader.
+export type DocRef = { kind: 'detail' } | { kind: 'asset'; path: string } | { kind: 'artifact'; id: string; filename?: string }
+  | { kind: 'resource'; target: InspectionTarget };
 
 export interface ViewState {
   filter: EntityRef | null;
@@ -72,13 +79,14 @@ const ENTITY_TYPES = new Set<string>(['project', 'action', 'entry']);
 
 export function buildRoute(state: ViewState): string {
   const parts: string[] = [];
-  if (state.filter) parts.push(state.filter.type, encodeRouteSegment(state.filter.id));
+  if (state.filter && state.doc?.kind !== 'resource') parts.push(state.filter.type, encodeRouteSegment(state.filter.id));
   if (state.date) {
     if (!parseDateHandle(dateHandle(state.date))) throw new Error('Invalid date reference');
-    parts.push('date', encodeRoutePath(dateHandle(state.date).slice(6)));
+    parts.push('date', encodeRoutePath([state.date.start, state.date.end].filter(value => value !== undefined).join('/')));
   } else if (state.jump) parts.push(encodeRouteSegment(state.jump));
   else if (state.doc?.kind === 'detail') parts.push('detail');
   else if (state.doc?.kind === 'asset') parts.push('asset', encodeRoutePath(state.doc.path));
+  else if (state.doc?.kind === 'resource') parts.push(formatResourcePath(state.doc.target).slice(1));
   else if (state.doc?.kind === 'artifact') {
     assertArtifactId(state.doc.id);
     parts.push('artifact', encodeRouteSegment(state.doc.id));
@@ -142,9 +150,12 @@ function parsePathRoute(route: string): ViewState {
   const flow: ViewState = { filter: null, doc: null };
   if (!route) return flow;
 
+  const resource = parseResourcePath(`/${route}`);
+  if (resource && isInspectionTarget(resource)) return { ...flow, doc: { kind: 'resource', target: resource } };
+
   const parts = route.split('/');
   if (parts[0] === 'date') {
-    const date = parseDateHandle(`#date/${parts.slice(1).map(safeDecode).join('/')}`);
+    const date = parseDateHandle(`${DATE_URL_PREFIX}${parts.slice(1).map(safeDecode).join('/')}`);
     return date ? { filter: null, doc: null, date } : flow;
   }
   if (isEntryId(parts[0])) {
@@ -172,7 +183,7 @@ function parsePathRoute(route: string): ViewState {
 
   const filterHasDetail = filter.type === 'project' || filter.type === 'action';
   if (rest[0] === 'date' && filterHasDetail) {
-    const date = parseDateHandle(`#date/${rest.slice(1).map(safeDecode).join('/')}`);
+    const date = parseDateHandle(`${DATE_URL_PREFIX}${rest.slice(1).map(safeDecode).join('/')}`);
     return date ? { filter, doc: null, date } : flow;
   }
   if (rest[0] === 'detail' && rest.length === 1 && filterHasDetail) {

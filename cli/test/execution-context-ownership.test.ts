@@ -49,7 +49,7 @@ describe('published execution settings', () => {
     const lookup = vi.fn(async () => ({models: [], diagnostics: [], revision: 'fixture'}));
     warmup = new AutomationModelWarmup(() => {}, lookup);
     const source: AutomationSource = {key: 'published', root, instance: 'work', definedIn: 'instance work',
-      declaration: {schedule: {at: '2099-01-01T00:00:00Z'}, run: {model: 'external', prompt: '#artifact/2026-10-08-instructions'}}};
+      declaration: {schedule: {at: '2099-01-01T00:00:00Z'}, run: {model: 'external', prompt: '2026-10-08-instructions'}}};
     warmup.replace([{...source, executionContext: first}]);
     expect(warmup.warnings()).toEqual([]);
     warmup.replace([{...source, executionContext: second}]);
@@ -78,6 +78,9 @@ describe('published execution settings', () => {
   });
 
   it('launches with the captured model and cwd, then adopts a newly published generation', async () => {
+    writeFileSync(join(root, 'aside.md'), '---\nid: work\n---\n');
+    mkdirSync(join(root, 'artifacts', '2026'), {recursive: true});
+    writeFileSync(join(root, 'artifacts', '2026', '2026-10-08-instructions.md'), '---\nname: Instructions\ncreated: 2026-10-08T12:00\n---\n\nCheck settings.');
     const agent = executable('agent', "console.log(JSON.stringify({cwd:process.cwd(),args:process.argv.slice(2)}));");
     const file = join(root, '.aside'), cwd = join(root, 'next'); mkdirSync(cwd);
     const config = (directory: string, argument: string) => writeFileSync(file,
@@ -86,7 +89,7 @@ describe('published execution settings', () => {
     config('next', 'next'); const second = readExecutionContextSnapshot(root);
     writeFileSync(file, 'execution: [invalid]\n');
     const storage = new RunStorage(join(root, 'runs')); runner = new AutomationRunner(storage);
-    const definition = validateDefinition({schedule: {at: '2099-01-01T00:00:00Z'}, run: {model: 'external', prompt: '#artifact/2026-10-08-instructions'}});
+    const definition = validateDefinition({schedule: {at: '2099-01-01T00:00:00Z'}, run: {model: 'external', prompt: '2026-10-08-instructions'}});
     const job: ScheduledJob = {key: 'published', root, instance: 'work', definedIn: 'instance work', declaration: definition,
       definition, schedule: compileSchedule(definition.schedule), executionContext: first};
     const one = runner.launch(job, Date.now()); await one.done;

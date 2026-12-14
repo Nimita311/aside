@@ -11,7 +11,7 @@ import type {
   ParseResult,
   ParseIssue,
 } from './types.js';
-import { deriveWeeklyFiles, getMondayOfWeek, weekFilePath, entityFilePath, entryReferences, entityKey, type EntityRef } from './record-reference.js';
+import { deriveWeeklyFiles, getMondayOfWeek, weekFilePath, entityFilePath, entityKey, type EntityRef } from './record-reference.js';
 import { parseIndex, parseWeeklyFile, parseProjectFile, parseActionFile, parseArtifactFile, parseInstanceRecord } from './parser.js';
 
 import { buildRelations, artifactReferenceSources, newestFirst, type RecordCollection, type Relations } from './record-model.js';
@@ -323,8 +323,8 @@ export class DataCore {
     this.relationsCache = null;
     this.filterWeeksCache.clear();
   }
-  deriveRelations(sources: readonly ArtifactSource[], availableAttachments?: ReadonlySet<string>): Relations {
-    this.relationsCache = buildRelations(this.getRecords(), sources, availableAttachments);
+  deriveRelations(sources: readonly ArtifactSource[], availableAttachments?: ReadonlySet<string>, localAuthority?: string): Relations {
+    this.relationsCache = buildRelations(this.getRecords(), sources, availableAttachments, localAuthority);
     this.filterWeeksCache.clear();
     return this.relationsCache;
   }
@@ -1005,7 +1005,7 @@ export class DataCore {
   private buildRelations(): Relations {
     const records: RecordCollection = { entries: [...this.weeklyCache.values()].flat(),
       projects: this.entities.project, actions: this.entities.action, artifacts: this.entities.artifact };
-    return buildRelations(records, artifactReferenceSources(records));
+    return buildRelations(records, artifactReferenceSources(records), undefined, this.instance?.manifest.id);
   }
 
   isInitialized(): boolean { return this.initialized; }
@@ -1046,9 +1046,10 @@ export class DataCore {
     const memo = this.filterWeeksCache.get(key);
     if (memo) return memo;
 
+    const ids = new Set(ref.type === 'entry' ? [ref.id] : this.relationsCache.entriesByEntity.get(entityKey(ref.type, ref.id)) ?? []);
     const matching = new Set<string>();
     for (const [monday, entries] of this.weeklyCache) {
-      if (entries.some((e) => entryReferences(e, ref))) matching.add(monday);
+      if (entries.some(entry => ids.has(entry.meta.created))) matching.add(monday);
     }
     const weeks = deriveWeeklyFiles(this.indexes.notes).filter((m) => matching.has(m));
     this.filterWeeksCache.set(key, weeks);

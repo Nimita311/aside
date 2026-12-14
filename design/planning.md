@@ -55,7 +55,19 @@ infer user gestures from Aside's own cleanup.
 Instance and project automations schedule execution independently of commitments.
 Declarations live with their owner; closed projects pause future dispatch. Agent
 instructions are maintained as artifacts, referenced rather than copied into
-declarations. Reading status or discovering schema never launches work.
+declarations. At launch, Aside identifies the automation or delegation and
+the instruction artifact by fully qualified Aside URLs, then includes the
+artifact’s current primary text verbatim. Run history retains the exact prompt.
+Missing, invalid, empty or oversized instructions fail the run before launch.
+
+An automation URL identifies an exact owner and job name. Opening
+it is read-only, as are status and schema reads. Manual dispatch requires an
+explicit request for the resolved automation.
+
+Prefer a built-in model’s identifier directly so the automation can move between
+devices that offer that model. Device-local model names primarily expose custom
+commands. A device can also point a local name at a built-in model for the
+convenience of jobs that already use that name.
 
 Dispatch considers future times only. Startup, wake, and clock changes do not
 catch up missed runs; there are no automatic retries or execution resumption.
@@ -63,6 +75,31 @@ Persisted claims prevent duplicate automatic attempts after restart or clock
 rollback. Overlap policy bounds queued follow-up work. Changing declarations does
 not rewrite already-running executions; daemon shutdown cancels them. Execution
 history is separate from the productivity record and describes process outcomes.
+
+### Timeline results
+
+A named automation can list destination projects in `resultProjects`. Each
+failure or nonempty result creates one entry tagged with all listed projects.
+Omission or an empty list disables capture. Entries and files survive run-history
+cleanup. A save failure leaves the process outcome unchanged.
+
+Use `<owner>/<job> — <scheduled time in UTC> — <kind> <outcome>` for the
+description. The owner is `instance` or the project ID. Start the entry with a
+GitHub alert naming the automation, its kind and its status. Attribute the
+observed exit code, signal, timeout, cancellation or launch failure to Aside.
+
+| Run | Alert | Content |
+| --- | --- | --- |
+| Agent succeeds | `[!NOTE]` | Render the final answer as Markdown below the alert. |
+| Command succeeds | `[!NOTE]` | Link `stdout.txt` inside the alert. |
+| Agent fails | `[!WARNING]` | Link the literal process output inside the alert. |
+| Command fails | `[!WARNING]` | Link the literal process output inside the alert. |
+
+A custom model command exposes only literal stdout. Skip successful runs with
+no nonblank result. On failure, link each nonempty stream, stderr first, and
+any launcher diagnostic. If nothing was captured, say so in the alert. Keep
+all files in one [artifact](artifact.md) per run, created only when needed.
+Identify any truncated output next to its link or above the inline answer.
 
 ## Delegation
 

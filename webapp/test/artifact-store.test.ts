@@ -46,7 +46,7 @@ class Source implements DataSource {
 function baseFiles(): Record<string, string> {
   return {
     'artifacts/2026/index.yaml': `- id: ${A}\n  description: Guide details\n- id: ${B}\n  description: Report details`,
-    [`artifacts/2026/${A}.md`]: record('Guide', `Read #artifact/${B}.`),
+    [`artifacts/2026/${A}.md`]: record('Guide', `Read aside:/artifact/${B}.`),
     [`artifacts/2026/${B}.md`]: record('Report', 'Report content.'),
   };
 }
@@ -64,24 +64,24 @@ describe('artifact browser store', () => {
     expect(store.getNoteIndex()).toEqual([]);
     expect(store.getArtifactIndex().map(item => item.id)).toEqual([A, B]);
     expect(store.getArtifactDisplayName(A)).toBe('Guide');
-    expect(store.getCachedArtifact(A)?.body).toContain(`#artifact/${B}`);
+    expect(store.getCachedArtifact(A)?.body).toContain(`aside:/artifact/${B}`);
     expect(store.getCachedArtifactContents().get(B)).toBe('Report content.');
-    expect((await store.getRelations()).artifactBacklinks.get(B)).toEqual([`#artifact/${A}`]);
+    expect((await store.getRelations()).artifactBacklinks.get(B)).toEqual([`aside:/artifact/${A}`]);
   });
 
   it('deduplicates inline references and derives context only from each source', async () => {
     const files = baseFiles();
-    files[`projects/2026/${P}.md`] = record('Work', `#artifact/${A}/notes.md #artifact/${A}`);
+    files[`projects/2026/${P}.md`] = record('Work', `aside:/artifact/${A}/notes.md aside:/artifact/${A}`);
     files['projects/2026/index.yaml'] = `- id: ${P}\n  description: Work`;
-    files[`actions/2026/${ACT}.md`] = record('Review', `#artifact/${A}`);
+    files[`actions/2026/${ACT}.md`] = record('Review', `aside:/artifact/${A}`);
     files['actions/2026/index.yaml'] = `- id: ${ACT}\n  description: Review`;
     files['notes/2026/index.yaml'] = `- id: ${ENTRY}\n  description: Captured`;
-    files[`notes/2026/${WEEK}.md`] = `---\nweek: 40\nweek_start: ${WEEK}\nweek_end: 2026-10-04\n---\n\n---\n\x60\x60\x60entry\ncreated: ${ENTRY}\nprojects: [${P}]\nactions: [${ACT}]\n\x60\x60\x60\n\n#artifact/${A} [image](#artifact/${A}/desktop.png)`;
-    files[attachment(A, 'notes.md')] = `---\nexample: '#artifact/${A}'\n---\n#artifact/${B} #artifact/${B}\n#artifact/${A}\n\x60#artifact/${A}\x60`;
+    files[`notes/2026/${WEEK}.md`] = `---\nweek: 40\nweek_start: ${WEEK}\nweek_end: 2026-10-04\n---\n\n---\n\x60\x60\x60entry\ncreated: ${ENTRY}\nprojects: [${P}]\nactions: [${ACT}]\n\x60\x60\x60\n\naside:/artifact/${A} [image](aside:/artifact/${A}/desktop.png)`;
+    files[attachment(A, 'notes.md')] = `---\nexample: 'aside:/artifact/${A}'\n---\naside:/artifact/${B} aside:/artifact/${B}\naside:/artifact/${A}\n\x60aside:/artifact/${A}\x60`;
     const { source, store } = await load(files);
     const rel = await store.getRelations();
-    expect(rel.artifactBacklinks.get(A)).toEqual([`#project/${P}`, `#entry/${ENTRY}`, `#action/${ACT}`]);
-    expect(rel.artifactBacklinks.get(B)).toEqual([`#artifact/${A}`]);
+    expect(rel.artifactBacklinks.get(A)).toEqual([`aside:/project/${P}`, `aside:/entry/${ENTRY}`, `aside:/action/${ACT}`]);
+    expect(rel.artifactBacklinks.get(B)).toEqual([`aside:/artifact/${A}`]);
     expect(rel.projectsByArtifact.get(A)).toEqual([P]);
     expect(rel.actionsByArtifact.get(A)).toEqual([ACT]);
     expect(rel.projectsByArtifact.get(B)).toBeUndefined();
@@ -92,9 +92,9 @@ describe('artifact browser store', () => {
   it('never reads sole-attachment or referenced file bytes to derive relationships', async () => {
     const files = baseFiles();
     files[`artifacts/2026/${A}.md`] = record('Guide', '', ['notes.md']);
-    files[attachment(A, 'notes.md')] = `#artifact/${B}/report.markdown`;
-    files[attachment(B, 'report.markdown')] = `#artifact/${A}/notes.md`;
-    files[attachment(A, 'ignored.md')] = `#artifact/${B}`;
+    files[attachment(A, 'notes.md')] = `aside:/artifact/${B}/report.markdown`;
+    files[attachment(B, 'report.markdown')] = `aside:/artifact/${A}/notes.md`;
+    files[attachment(A, 'ignored.md')] = `aside:/artifact/${B}`;
     const { store, source } = await load(files);
     const rel = await store.getRelations();
     expect(rel.artifactBacklinks.has(B)).toBe(false);
@@ -108,12 +108,12 @@ describe('artifact browser store', () => {
     const { source, store } = await load();
     await store.getRelations();
     source.files[`artifacts/2026/${A}.md`] = record('Renamed guide', '', ['notes.md']);
-    source.files[attachment(A, 'notes.md')] = `#artifact/${B}`;
+    source.files[attachment(A, 'notes.md')] = `aside:/artifact/${B}`;
     const update = await store.check('light', { ...COLD, entities: [{ kind: 'artifact', id: A }] });
     expect(update?.summary.entities.has(`#artifact/${A}`)).toBe(true);
     expect(update?.summary.assets.has(attachment(A, 'notes.md'))).toBe(false);
     expect(store.getArtifactDisplayName(A)).toBe('Guide');
-    expect((await store.getRelations()).artifactBacklinks.get(B)).toEqual([`#artifact/${A}`]);
+    expect((await store.getRelations()).artifactBacklinks.get(B)).toEqual([`aside:/artifact/${A}`]);
     update!.apply();
     expect(store.getArtifactDisplayName(A)).toBe('Renamed guide');
     expect(store.getCachedArtifactContents().get(A)).toBe('');
@@ -124,8 +124,8 @@ describe('artifact browser store', () => {
     const files = baseFiles();
     const path = `artifacts/2026/${A}.md`;
     files[path] = record('Guide', '', ['notes.md']);
-    files[attachment(A, 'notes.md')] = `#artifact/${B}`;
-    files[attachment(A, 'support.md')] = `#artifact/${B}`;
+    files[attachment(A, 'notes.md')] = `aside:/artifact/${B}`;
+    files[attachment(A, 'support.md')] = `aside:/artifact/${B}`;
     const { store, source } = await load(files);
     expect((await store.getRelations()).artifactBacklinks.has(B)).toBe(false);
 
@@ -140,7 +140,7 @@ describe('artifact browser store', () => {
     expect(await change('', ['notes.md', 'support.md'])).toBeUndefined();
     expect(source.reads).not.toContain(attachment(A, 'support.md'));
     expect(await change('', ['support.md'])).toBeUndefined();
-    expect(await change(`Current context #artifact/${B}.`, ['support.md'])).toEqual([`#artifact/${A}`]);
+    expect(await change(`Current context aside:/artifact/${B}.`, ['support.md'])).toEqual([`aside:/artifact/${A}`]);
     expect(await change(' \n ', ['support.md'])).toBeUndefined();
     expect(await change('', [])).toBeUndefined();
   });
@@ -148,7 +148,7 @@ describe('artifact browser store', () => {
   it('does not fetch indexed attachments unless selected or referenced', async () => {
     const files = baseFiles();
     files[`artifacts/2026/${A}.md`] = record('Guide', '', ['notes.md', 'desktop.png']);
-    files[attachment(A, 'notes.md')] = `#artifact/${B}`;
+    files[attachment(A, 'notes.md')] = `aside:/artifact/${B}`;
     files[attachment(A, 'desktop.png')] = 'binary image';
     const { source, store } = await load(files);
     const rel = await store.getRelations();
@@ -163,8 +163,8 @@ describe('artifact browser store', () => {
 
   it('does not load an attachment merely because a record references it', async () => {
     const files = baseFiles();
-    files[`artifacts/2026/${A}.md`] = record('Guide', `Read #artifact/${A}/notes.md.`, ['notes.md', 'desktop.png']);
-    files[attachment(A, 'notes.md')] = `#artifact/${B}`;
+    files[`artifacts/2026/${A}.md`] = record('Guide', `Read aside:/artifact/${A}/notes.md.`, ['notes.md', 'desktop.png']);
+    files[attachment(A, 'notes.md')] = `aside:/artifact/${B}`;
     const { store, source } = await load(files);
     expect((await store.getRelations()).artifactBacklinks.has(B)).toBe(false);
     expect(source.reads).not.toContain(attachment(A, 'notes.md'));
@@ -174,7 +174,7 @@ describe('artifact browser store', () => {
   it('checks explicitly loaded supporting files when they are visible', async () => {
     const files = baseFiles();
     files[`artifacts/2026/${A}.md`] = record('Guide', '', ['notes.md']);
-    files[attachment(A, 'notes.md')] = `#artifact/${B}`;
+    files[attachment(A, 'notes.md')] = `aside:/artifact/${B}`;
     const { store, source } = await load(files);
     await store.getAsset(attachment(A, 'notes.md'));
     source.files[attachment(A, 'notes.md')] = 'Updated without a reference.';
@@ -190,7 +190,7 @@ describe('artifact browser store', () => {
     await store.getRelations();
     const path = attachment(A, 'notes.md');
     source.files[`artifacts/2026/${A}.md`] = record('Guide', '', ['notes.md']);
-    source.files[path] = `#artifact/${B}`;
+    source.files[path] = `aside:/artifact/${B}`;
     source.failing.add(path);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
@@ -205,7 +205,7 @@ describe('artifact browser store', () => {
 
   it('does not wait for attachment reads while deriving relationships', async () => {
     const files = baseFiles();
-    files[`artifacts/2026/${A}.md`] = record('Guide', `#artifact/${A}/first.md`);
+    files[`artifacts/2026/${A}.md`] = record('Guide', `aside:/artifact/${A}/first.md`);
     files[attachment(A, 'first.md')] = 'First attachment.';
     const { store, source } = await load(files);
     let release!: () => void;
@@ -223,9 +223,9 @@ describe('artifact browser store', () => {
     const loading = store.getAsset(attachment(A, 'first.md'));
     await started;
     const extra = '2026-10-02-extra';
-    source.files[`artifacts/2026/${extra}.md`] = record('Extra', `#artifact/${B}`);
+    source.files[`artifacts/2026/${extra}.md`] = record('Extra', `aside:/artifact/${B}`);
     await store.getArtifact(extra);
-    expect((await store.getRelations()).artifactBacklinks.get(B)).toEqual([`#artifact/${extra}`]);
+    expect((await store.getRelations()).artifactBacklinks.get(B)).toEqual([`aside:/artifact/${extra}`]);
     release();
     expect(await loading).toBe('First attachment.');
   });
@@ -254,7 +254,7 @@ describe('artifact browser store', () => {
     await started;
     if (mode === 'deletion') delete source.files[path];
     else {
-      source.files[path] = record('Latest guide', `Updated #artifact/${B}.`);
+      source.files[path] = record('Latest guide', `Updated aside:/artifact/${B}.`);
       source.files['artifacts/2026/index.yaml'] += `\n- id: ${A}\n  description: Guide`;
     }
     const update = await store.check('light', COLD, [path]);
@@ -274,8 +274,8 @@ describe('artifact browser store', () => {
     } else {
       if (timing === 'after apply') expect((await loading).frontMatter.name).toBe('Latest guide');
       expect(store.getArtifactDisplayName(A)).toBe('Latest guide');
-      expect(store.getCachedArtifactContents().get(A)).toBe(`Updated #artifact/${B}.`);
-      expect((await store.getRelations()).artifactBacklinks.get(B)).toEqual([`#artifact/${A}`]);
+      expect(store.getCachedArtifactContents().get(A)).toBe(`Updated aside:/artifact/${B}.`);
+      expect((await store.getRelations()).artifactBacklinks.get(B)).toEqual([`aside:/artifact/${A}`]);
     }
     expect(await store.check('full', COLD)).toBeNull();
   });
@@ -284,7 +284,7 @@ describe('artifact browser store', () => {
     const files = baseFiles();
     files[`artifacts/2026/${A}.md`] = record('Guide', '', ['notes.md']);
     const path = attachment(A, 'notes.md');
-    files[path] = `#artifact/${B}`;
+    files[path] = `aside:/artifact/${B}`;
     const { store, source } = await load(files);
     let release!: () => void;
     let began!: () => void;
@@ -308,7 +308,7 @@ describe('artifact browser store', () => {
     expect(update).not.toBeNull();
     if (timing === 'before apply') {
       release();
-      expect(await loading).toBe(`#artifact/${B}`);
+      expect(await loading).toBe(`aside:/artifact/${B}`);
       update!.apply();
     } else {
       update!.apply();
@@ -328,7 +328,7 @@ describe('artifact browser store', () => {
     files['artifacts/2026/index.yaml'] = `- id: ${B}\n  description: Report`;
     const { store, source } = await load(files);
     await store.getRelations();
-    source.files[path] = record('Staged guide', `#artifact/${B}`);
+    source.files[path] = record('Staged guide', `aside:/artifact/${B}`);
     source.files['artifacts/2026/index.yaml'] += `\n- id: ${A}\n  description: Guide`;
     const update = await store.check('light', COLD, [path]);
     expect(update).not.toBeNull();
@@ -349,7 +349,7 @@ describe('artifact browser store', () => {
     const files = baseFiles();
     files[`artifacts/2026/${A}.md`] = record('Guide', '', ['notes.md']);
     const path = attachment(A, 'notes.md');
-    files[path] = `#artifact/${B}`;
+    files[path] = `aside:/artifact/${B}`;
     const { store, source } = await load(files);
     await store.getAsset(path);
     delete source.files[path];
@@ -357,10 +357,10 @@ describe('artifact browser store', () => {
     deleted!.apply();
     await expect(store.getAsset(path)).rejects.toThrow('Asset file not found');
     expect((await store.getRelations()).artifactBacklinks.has(B)).toBe(false);
-    source.files[path] = `#artifact/${B}`;
+    source.files[path] = `aside:/artifact/${B}`;
     const restored = await store.check('light', { ...COLD, assets: [path] }, [path]);
     restored!.apply();
-    expect(await store.getAsset(path)).toBe(`#artifact/${B}`);
+    expect(await store.getAsset(path)).toBe(`aside:/artifact/${B}`);
     expect((await store.getRelations()).artifactBacklinks.has(B)).toBe(false);
   });
 

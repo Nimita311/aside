@@ -9,20 +9,20 @@ config:
     sidebar:
       - items:
           - label: Recent decisions
-            timeline: "#artifact/2026-10-12-recent-decisions/decisions.json"
+            timeline: "aside:/artifact/2026-10-12-recent-decisions/decisions.json"
       - title: Launch
         items:
-          - entity: "#project/2026-10-12-aurora"
-          - entity: "#action/2026-10-12-review"
+          - entity: "aside:/project/2026-10-12-aurora"
+          - entity: "aside:/action/2026-10-12-review"
           - label: Release dashboard
-            entity: "#artifact/2026-10-12-dashboard/index.html"
+            entity: "aside:/artifact/2026-10-12-dashboard/index.html"
 ---
 
 # Room for a bright idea
 
 Aurora is a small team building a calmer way to plan a launch. This fictional workspace is a guided specimen of Aside's typography, relationships, calendar, and visualization features.
 
-Start with #project/2026-10-12-aurora, explore #artifact/2026-10-12-typography, then open #artifact/2026-10-12-diagrams and #artifact/2026-10-12-media. The interactive #artifact/2026-10-12-dashboard reads only these local demo records.
+Start with aside:/project/2026-10-12-aurora, explore aside:/artifact/2026-10-12-typography, then open aside:/artifact/2026-10-12-diagrams and aside:/artifact/2026-10-12-media. The interactive aside:/artifact/2026-10-12-dashboard reads only these local demo records.
 
 > Clear words, connected work, and a little space to think.
 

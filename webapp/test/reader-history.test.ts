@@ -37,9 +37,9 @@ afterEach(() => {
   document.body.replaceChildren(); localStorage.clear(); history.replaceState(null, '', '/');
 });
 
-async function setup() {
+async function setup(url = filteredUrl) {
   document.body.innerHTML = readFileSync('index.html', 'utf8').replace(/<link\b[^>]*>|<script\b[^>]*>[\s\S]*?<\/script>/gi, '');
-  history.replaceState(null, '', filteredUrl);
+  history.replaceState(null, '', url);
   localStorage.setItem('animSpeed', '0');
   vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
   const scroller = document.getElementById('flow-scroll')!, flow = document.getElementById('flow')!;
@@ -76,6 +76,7 @@ async function setup() {
   stubBrowserFetch(url => {
     if (url === '/-/api/instances/work') return Response.json({ id: 'work', name: 'Work', path: '/fixture/work' });
     if (url === '/-/api/instances/work/data') return Response.json(data);
+    if (url === '/-/api/instances/work/files/assets/guide.md') return new Response('Guide.\n\n## Setup\n\n## More');
     if (url === `/-/api/instances/work/files/${slowDocument}`) return new Promise<Response>(resolve => { slowRead.finish = () => resolve(new Response('A slow document.')); });
     return new Response('', { status: 404 });
   });
@@ -93,6 +94,30 @@ describe('summary and Overview across history', () => {
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
     return body;
   }
+
+  it('reveals a deep-linked section only after the startup overlay is gone', async () => {
+    const scroll = vi.spyOn(HTMLElement.prototype, 'scrollIntoView').mockImplementation(function (this: HTMLElement) {
+      if (this.dataset.markdownSection) expect(document.querySelector('.instance-startup-notice')).toBeNull();
+    });
+    const { api } = await setup('/work/asset/assets/guide.md#setup');
+    const target = document.querySelector<HTMLElement>('#side-panel-body [data-markdown-section="setup"]')!;
+    expect(target).toBeTruthy();
+    expect(scroll.mock.instances).toContain(target);
+    expect(document.activeElement).toBe(target);
+    expect(api.contextPanel?.getState()).toMatchObject({ open: true, mode: 'expanded', view: 'content' });
+    expect(target.querySelector('a')?.getAttribute('href')).toBe('/work/asset/assets/guide.md#setup');
+
+    document.querySelector<HTMLAnchorElement>('#side-panel-body [data-markdown-section="more"] a')!.click();
+    expect(location.hash).toBe('#more');
+    expect((document.activeElement as HTMLElement).dataset.markdownSection).toBe('more');
+
+    scroll.mockClear();
+    const panel = { scrollTop: 140, expanded: [], contextView: 'content' };
+    history.replaceState({ panel }, '', '/work/asset/assets/guide.md#setup');
+    await api.handleLocationChange(new PopStateEvent('popstate', { state: history.state }));
+    expect(scroll.mock.instances).not.toContain(target);
+    expect(api.panelSnapshot()?.scrollTop).toBe(140);
+  });
 
   it('opens the summary from More → Summary', async () => {
     const { api } = await setup();

@@ -1607,6 +1607,8 @@ a.ref-row.is-cohovered { background: color-mix(in srgb, var(--color-text) 4%, tr
 }
 
 .rendered-content > *:first-child { margin-top: 0; }
+.rendered-content > [data-region-embed] { margin-bottom: 16px; }
+.rendered-content .region-unavailable { color: var(--color-text-secondary); }
 .rendered-content > *:last-child { margin-bottom: 0; }
 .entry-content > *:first-child { margin-top: 0; }
 .entry-content > *:last-child { margin-bottom: 0; }
@@ -1636,11 +1638,32 @@ a.ref-row.is-cohovered { background: color-mix(in srgb, var(--color-text) 4%, tr
 .rendered-content h5 { font-size: 0.875em; }
 .rendered-content h6 { font-size: 0.85em; color: var(--color-text-muted); }
 
+.rendered-content [data-markdown-section] { scroll-margin-top: 24px; }
+.rendered-content .heading-link {
+  display: inline-flex;
+  padding: 0 0.25em;
+  color: var(--color-text-secondary);
+  opacity: 0;
+}
+.rendered-content [data-markdown-section]:hover > .heading-link,
+.rendered-content .heading-link:focus-visible { opacity: 1; }
+@media (hover: none) {
+  .rendered-content .heading-link { opacity: 1; }
+}
+
 /* Intentional Aside deviation — hide authored rules in all Markdown surfaces
    so the flow owns its separators and documents share the same rendering. */
 .rendered-content hr {
   display: none;
 }
+
+/* Keep token metrics identical to the unhighlighted source. */
+.rendered-content code .hljs-comment { color: var(--color-text-secondary); }
+.rendered-content code :is(.hljs-keyword, .hljs-tag, .hljs-deletion) { color: var(--color-status-overdue); }
+.rendered-content code :is(.hljs-string, .hljs-regexp, .hljs-addition) { color: var(--color-tag-action-fg); }
+.rendered-content code :is(.hljs-number, .hljs-literal, .hljs-attr, .hljs-built_in, .hljs-attribute) { color: var(--color-accent); }
+.rendered-content code :is(.hljs-title, .hljs-type, .hljs-selector-class) { color: #6639ba; }
+[data-theme="dark"] .rendered-content code :is(.hljs-title, .hljs-type, .hljs-selector-class) { color: #d2a8ff; }
 
 .rendered-content code {
   font-family: var(--font-mono);
@@ -1683,6 +1706,9 @@ a.ref-row.is-cohovered { background: color-mix(in srgb, var(--color-text) 4%, tr
   word-break: normal;
 }
 
+.display-math { margin-bottom: 16px; overflow-x: auto; padding: 4px 0; }
+.display-math math { margin: auto; }
+
 .mermaid-diagram {
   margin-bottom: 16px;
   min-width: 0;
@@ -1697,6 +1723,15 @@ a.ref-row.is-cohovered { background: color-mix(in srgb, var(--color-text) 4%, tr
   height: auto;
   margin: 0 auto;
 }
+.mermaid-output:has(> .geometry) { width: 100%; }
+.mermaid-output > .geometry {
+  width: 100%;
+  max-width: 600px;
+  background: var(--color-bg-secondary);
+  border-radius: var(--radius-md);
+}
+.geometry[tabindex] { cursor: grab; touch-action: none; }
+.geometry[tabindex]:active { cursor: grabbing; }
 .mermaid-source > summary {
   width: fit-content;
   cursor: pointer;
@@ -1736,6 +1771,14 @@ a.ref-row.is-cohovered { background: color-mix(in srgb, var(--color-text) 4%, tr
   margin-top: 16px;
 }
 
+.rendered-content li:has(> input[type="checkbox"]:first-child, > p:first-child > input[type="checkbox"]:first-child) {
+  list-style: none;
+}
+.rendered-content :is(li, li > p:first-child) > input[type="checkbox"]:first-child {
+  margin: 0 0.2em 0 -1.5em;
+  vertical-align: middle;
+}
+
 .rendered-content blockquote {
   padding: 0 1em;
   margin-top: 0;
@@ -1745,6 +1788,36 @@ a.ref-row.is-cohovered { background: color-mix(in srgb, var(--color-text) 4%, tr
 }
 .rendered-content blockquote > :first-child { margin-top: 0; }
 .rendered-content blockquote > :last-child { margin-bottom: 0; }
+
+.rendered-content .markdown-alert {
+  --alert-color: var(--color-accent);
+  padding: 8px 16px;
+  margin-bottom: 16px;
+  border-left: 0.25em solid var(--alert-color);
+}
+.rendered-content .alert-tip { --alert-color: var(--color-tag-action-fg); }
+.rendered-content .alert-important { --alert-color: #8250df; }
+[data-theme="dark"] .rendered-content .alert-important { --alert-color: #bc8cff; }
+.rendered-content .alert-warning { --alert-color: var(--color-status-due); }
+.rendered-content .alert-caution { --alert-color: var(--color-status-overdue); }
+.markdown-alert > .alert-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  color: var(--alert-color);
+}
+.rendered-content .markdown-alert > :last-child { margin-bottom: 0; }
+
+.rendered-content .footnotes {
+  margin-top: 24px;
+  color: var(--color-text-secondary);
+  font-size: 0.875em;
+  line-height: 1.5;
+}
+.rendered-content .footnotes ol { margin-bottom: 0; }
+.rendered-content .footnotes li > p { margin: 4px 0; }
+.rendered-content :is(.footnotes li, sup a) { scroll-margin-top: 24px; }
 
 .rendered-content table {
   display: block;
@@ -1823,7 +1896,7 @@ a.ref-row.is-cohovered { background: color-mix(in srgb, var(--color-text) 4%, tr
   --wide-left: var(--wide-content-left, 0px);
   --wide-right: var(--wide-content-right, 0px);
 }
-.wide-block > :is(pre, table, .mermaid-output) {
+.wide-block > :is(pre, table, .mermaid-output, .display-math) {
   flex: none;
   width: max-content;
   max-width: none;
@@ -1831,7 +1904,7 @@ a.ref-row.is-cohovered { background: color-mix(in srgb, var(--color-text) 4%, tr
   margin-left: var(--wide-offset, 0px);
   overflow: visible;
 }
-.wide-block > :is(pre, .mermaid-output) {
+.wide-block > :is(pre, .mermaid-output, .display-math) {
   min-width: 100%;
 }
 .mermaid-diagram > .wide-block,
@@ -2830,6 +2903,7 @@ a.tag:focus-visible, a.inline-tag:focus-visible, a.ref-row:focus-visible, a.titl
 }
 .context-essentials .entity-title-label { overflow-wrap: anywhere; }
 .context-essentials-type { flex: none; color: var(--color-text-muted); font-size: var(--font-size-sm); line-height: 20px; white-space: nowrap; }
+.context-copy-url { flex: none; margin-inline-start: auto; font-size: var(--font-size-sm); white-space: nowrap; }
 .context-essentials .summary-description { margin: 0; font-size: var(--font-size-sm); line-height: 20px; color: var(--color-text-muted); }
 .context-essentials-path { margin: 0; color: var(--color-text-muted); font: var(--font-size-xs)/18px var(--font-mono); overflow-wrap: anywhere; }
 .context-essentials .summary-facts { margin: 0; }

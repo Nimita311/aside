@@ -54,7 +54,7 @@ describe('paginated agent entry source', () => {
     expect(session.complete).toBe(false);
     await session.loadMore();
     expect(argumentsFor(query.mock.calls[0][0])).toEqual({
-      where: { and: [definition.variables!.where, { browse: { project: '2026-10-12-aurora', search: 'retry + rollback' } }] },
+      where: { and: [definition.variables!.where, { browse: { projectId: '2026-10-12-aurora', contains: 'retry + rollback' } }] },
       offset: 0, limit: 50, orderBy: 'CREATED_DESC',
     });
     expect(session.entries).toHaveLength(50);
@@ -134,7 +134,7 @@ describe('paginated agent entry source', () => {
     expect(argumentsFor(request).offset).toBe(0); expect(argumentsFor(request).limit).toBe(1);
     expect(argumentsFor(request).where).toEqual({ and: [
       definition.variables!.where,
-      { browse: { project: '2026-10-12-aurora', search: 'retry + rollback' } },
+      { browse: { projectId: '2026-10-12-aurora', contains: 'retry + rollback' } },
       { ids: [records[0].meta.created] },
     ] });
     expect(session.entries).toEqual([]); expect(session.totalCount).toBeNull();
@@ -143,7 +143,7 @@ describe('paginated agent entry source', () => {
     query.mockResolvedValueOnce(page([]));
     await session.contains(records[0].meta.created, { filter: null });
     expect(argumentsFor(query.mock.calls[2][0]).where).toEqual({ and: [
-      definition.variables!.where, { browse: { search: 'retry + rollback' } }, { ids: [records[0].meta.created] },
+      definition.variables!.where, { browse: { contains: 'retry + rollback' } }, { ids: [records[0].meta.created] },
     ] });
   });
 
@@ -168,7 +168,7 @@ describe('paginated agent entry source', () => {
     expect(session.order).toBe('CREATED_ASC');
     await session.contains(records[0].meta.created);
     expect(argumentsFor(query.mock.calls[0][0])).toMatchObject({ orderBy: 'CREATED_ASC', where: { and: [definition.variables!.where,
-      { browse: { project: '2026-10-12-aurora', search: 'retry + rollback', createdFrom: range.start, createdTo: range.end } },
+      { browse: { projectId: '2026-10-12-aurora', contains: 'retry + rollback', createdFrom: range.start, createdTo: range.end } },
       { ids: [records[0].meta.created] }] } });
   });
 

@@ -146,7 +146,7 @@ describe('sidebar application navigation', () => {
     }
     expect(sidebars.get('work')?.flatMap(section => section.items.map(item => item.label))).toEqual(['daily.html · Launch dashboard', 'weekly.html · Launch dashboard']);
     expect(sidebars.get('work')?.flatMap(section => section.items.map(item => item.entity))).toEqual([
-      '#artifact/2026-10-04-report/daily.html', '#artifact/2026-10-04-report/weekly.html',
+      'aside:/artifact/2026-10-04-report/daily.html', 'aside:/artifact/2026-10-04-report/weekly.html',
     ]);
     api.state.doc = { kind: 'artifact', id: '2026-10-04-report' }; api.syncNavigationSidebar();
     expect(document.getElementById('workspace-pill-label')!.textContent).toBe('Launch dashboard');
@@ -164,8 +164,8 @@ describe('sidebar application navigation', () => {
 
   it('renders explicit ordered sections and distinguishes timeline navigation from an entity body', async () => {
     const sections: WebappSidebarSection[] = [
-      { items: [{ label: 'Project body', entity: `#project/${project}` }] },
-      { title: 'Focus', items: [{ label: 'Project entries', timeline: `#project/${project}` }] },
+      { items: [{ label: 'Project body', entity: `aside:/project/${project}` }] },
+      { title: 'Focus', items: [{ label: 'Project entries', timeline: `aside:/project/${project}` }] },
     ];
     const { api, connecting } = await setup('/work/', false, sections); await connecting;
     expect([...document.querySelectorAll('#workspace-sections h2')].map(node => node.textContent)).toEqual(['Focus']);

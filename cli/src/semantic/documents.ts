@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { Store } from '../source/store.js';
+import { formatResourceUrl } from '../core/resource-url.js';
 import { entryEntityIds } from '../core/record-reference.js';
 
 export type SemanticKind = 'entry' | 'project' | 'action' | 'artifact';
@@ -18,16 +19,17 @@ export const hashText = (text: string): string => createHash('sha256').update(te
 
 export function collectDocuments(store: Store): SearchDocument[] {
   const relations = store.getRelations();
+  const localAuthority = store.getLocalResourceAuthority();
   const docs: SearchDocument[] = store.getEntries().map(entry => ({
-    kind: 'entry', id: entry.meta.created, handle: `#entry/${entry.meta.created}`, name: entry.meta.created,
+    kind: 'entry', id: entry.meta.created, handle: formatResourceUrl({target: {kind: 'entry', id: entry.meta.created}}), name: entry.meta.created,
     description: store.getIndexDescription('notes', entry.meta.created) ?? '', content: entry.content,
-    created: entry.meta.created, projects: entryEntityIds(entry, 'project'),
+    created: entry.meta.created, projects: entryEntityIds(entry, 'project', localAuthority),
   }));
   // Store collections contain saved records; unsaved projections are not indexed.
   for (const [kind, records, index] of [
     ['project', store.getProjects(), 'projects'], ['action', store.getActions(), 'actions'], ['artifact', store.getArtifacts(), 'artifacts'],
   ] as const) for (const [id, record] of records) docs.push({
-    kind, id, handle: `#${kind}/${id}`, name: record.frontMatter.name,
+    kind, id, handle: formatResourceUrl({target: {kind, id}}), name: record.frontMatter.name,
     description: store.getIndexDescription(index, id) ?? '', content: record.body, created: record.frontMatter.created!,
     projects: kind === 'project' ? [id] : kind === 'action' ? relations.projectsByAction.get(id) ?? [] : relations.projectsByArtifact.get(id) ?? [],
   });

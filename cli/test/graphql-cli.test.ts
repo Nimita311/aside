@@ -43,11 +43,11 @@ describe('GraphQL CLI inputs and preflight', () => {
 
   it.each([
     {
-      document: 'mutation { updateInstance(input: {automations: {set: [{name: "digest", schedule: {cron: "0 8 * * *"}, run: {model: "CLAUDE_SONNET", prompt: {existingId: "2026-10-08-instructions"}}}]}}) { error } }',
+      document: 'mutation { updateInstance(input: {automations: {set: [{name: "digest", schedule: {cron: "0 8 * * *"}, execution: {model: "CLAUDE_SONNET", instructionArtifact: {existingId: "2026-10-08-instructions"}}}]}}) { error } }',
       variables: undefined,
     },
     {
-      document: 'mutation($choice: String!) { updateInstance(input: {automations: {set: [{name: "digest", schedule: {cron: "0 8 * * *"}, run: {model: $choice, prompt: {existingId: "2026-10-08-instructions"}}}]}}) { error } }',
+      document: 'mutation($choice: String!) { updateInstance(input: {automations: {set: [{name: "digest", schedule: {cron: "0 8 * * *"}, execution: {model: $choice, instructionArtifact: {existingId: "2026-10-08-instructions"}}}]}}) { error } }',
       variables: { choice: 'named_digest' },
     },
   ])('forwards model-dependent declarations to the daemon for instance validation', async ({document, variables}) => {
@@ -67,6 +67,7 @@ describe('GraphQL CLI inputs and preflight', () => {
     for (const document of ['{', '{ nonexistent }', 'mutation { requestCalendarAccess { authorization } }', 'query A { __typename } query B { __typename }']) {
       const result = await runGraphQL(['query', '--document', document], dir, execute);
       expect(result.errors).toBeDefined();
+      expect(result.extensions).toEqual({complete: false, diagnostics: [], mutations: [], defaultProjectionRanges: []});
     }
     expect(execute).not.toHaveBeenCalled();
     await expect(runGraphQL(['query', '--document-file', 'missing.graphql'], dir, execute)).rejects.toThrow(/ENOENT/);

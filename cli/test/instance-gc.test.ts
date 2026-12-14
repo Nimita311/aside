@@ -37,7 +37,7 @@ describe('instance garbage collection', () => {
     expect(collectKnownFile(paths)).toEqual([valid]); expect(saved(paths)).toEqual([valid]);
   });
   it.each([
-    ['artifact', 'query', '--dir'], ['show', '#action/2026-10-05-review', '--dir'], ['show', '--url', '--dir'],
+    ['artifact', 'query', '--dir'], ['show', 'aside:/action/2026-10-05-review', '--dir'], ['show', '--url', '--dir'],
     ['mcp', '--dir'], ['instance', 'add', '--dir'],
   ].map(args => ({ args })))('cleans up after a CLI use fails locally: $args', ({ args }) => {
     const result = spawnSync(process.execPath, [join(__dirname, '../dist/main.js'), ...args, removed, ...(args[0] === 'mcp' ? [] : ['--json'])], {

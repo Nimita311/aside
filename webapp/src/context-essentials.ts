@@ -3,7 +3,7 @@ import { ago, type RefStatus, type SummaryPill } from './instance';
 import { entityIcon, formatScheduledStamp, markClasses, pillHoverTitle, type RenderOptions } from './render';
 import { ICON_SIZE, actionIconState, iconMarkup, projectIconState, refIconState, setEntityIcon, setReferenceIcon } from './entity-icons';
 
-export type EssentialsKind = 'instance' | 'project' | 'action' | 'entry' | 'artifact' | 'attachment' | 'file' | 'date' | 'date-range';
+export type EssentialsKind = 'instance' | 'project' | 'action' | 'entry' | 'artifact' | 'attachment' | 'file' | 'date' | 'date-range' | 'automation' | 'delegation' | 'automation-run';
 export interface EssentialsCounts {
   entries?: number;
   projects?: { open?: number; total: number };
@@ -18,6 +18,7 @@ export interface ContextEssentials {
   path?: string;
   counts?: EssentialsCounts;
   updated?: string;
+  copyUrl?: () => void;
   status?: (opts: RenderOptions) => SummaryPill[];
   marks?: (opts: RenderOptions) => RefStatus[];
   // The identity icon's state where the kind alone doesn't settle it: the
@@ -29,6 +30,7 @@ export interface ContextEssentials {
 const labels: Record<EssentialsKind, string> = {
   instance: 'Instance', project: 'Project', action: 'Action', entry: 'Entry', artifact: 'Artifact',
   attachment: 'Attachment', file: 'File', date: 'Date', 'date-range': 'Date range',
+  automation: 'Automation', delegation: 'Delegation', 'automation-run': 'Automation run',
 };
 type CountKind = keyof EssentialsCounts;
 // Counts express authored relationships or clear containment. References do
@@ -38,7 +40,7 @@ const allowedCounts: Record<EssentialsKind, CountKind[]> = {
   instance: ['entries', 'projects', 'actions', 'artifacts'],
   project: ['entries', 'projects', 'actions'], action: ['entries', 'projects'],
   entry: ['projects', 'actions'], artifact: ['attachments'], attachment: [], file: [],
-  date: ['entries'], 'date-range': ['entries'],
+  date: ['entries'], 'date-range': ['entries'], automation: [], delegation: [], 'automation-run': [],
 };
 // Each count's unit: its icon, and its noun when there is exactly one.
 const countUnit = {
@@ -71,6 +73,7 @@ function identityIcon(data: ContextEssentials): string {
     case 'instance': return entityIcon('instance', 'active', ICON_SIZE.identity);
     case 'artifact': return entityIcon('artifact', data.icon, ICON_SIZE.identity);
     case 'attachment': case 'file': return entityIcon('asset', data.icon, ICON_SIZE.identity);
+    case 'automation': case 'delegation': case 'automation-run': return entityIcon('action', undefined, ICON_SIZE.identity);
     default: return entityIcon(data.kind, undefined, ICON_SIZE.identity);
   }
 }
@@ -202,5 +205,11 @@ export function renderContextEssentials(data: ContextEssentials, opts: RenderOpt
   const counts = renderCounts(data, opts);
   if (counts) header.append(counts);
   if (data.status) header.append(renderStatus(data.kind, data.status, opts));
+  if (data.copyUrl) {
+    const copy = element('button', 'notice-action context-copy-url', 'Copy URL');
+    copy.type = 'button';
+    copy.addEventListener('click', data.copyUrl);
+    row.append(copy);
+  }
   return header;
 }

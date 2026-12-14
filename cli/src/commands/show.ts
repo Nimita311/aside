@@ -40,7 +40,7 @@ async function targetInstance(target: ShowTarget, options: ParsedCommand, cwd: s
     return instances[0].path;
   }
   const choices = instances.map(instance => `  ${instance.name || instance.id || 'Instance'}: ${instance.path}`).join('\n');
-  throw new Error(`Cannot choose an instance for this handle. Pass --dir <path> or use an aside:// URL.${choices ? `\nInstances:\n${choices}` : '\nUse aside show to open the instance selector.'}`);
+  throw new Error(`Cannot choose an instance for this URL. Pass --dir <path> or use an aside:// URL.${choices ? `\nInstances:\n${choices}` : '\nUse aside show to open the instance selector.'}`);
 }
 
 export async function runShow(args: CommandInput, context: ShowContext = {}): Promise<void> {
@@ -49,7 +49,7 @@ export async function runShow(args: CommandInput, context: ShowContext = {}): Pr
   const rawTarget = options.get('target');
   const source = options.get('--source');
   const printUrl = options.has('--url');
-  if (rawTarget === undefined && source === undefined && options.has('--dir') && !printUrl) options.fail('--dir requires a URL or handle target, --source, or --url. Run aside show for the instance selector.');
+  if (rawTarget === undefined && source === undefined && options.has('--dir') && !printUrl) options.fail('--dir requires a URL target, --source, or --url. Run aside show for the instance selector.');
   let target: ShowTarget | undefined;
   if (rawTarget !== undefined) {
     try { target = parseShowTarget(rawTarget); }
@@ -61,7 +61,7 @@ export async function runShow(args: CommandInput, context: ShowContext = {}): Pr
     let targetSource = source;
     try { targetSource = parseShowSource(source); }
     catch (error) { options.fail((error as Error).message); }
-    if (target?.args.source !== undefined) options.fail('Pass source in the URL or --source, not both.');
+    if (target?.args.source !== undefined || target?.args.url && new URL(target.args.url).searchParams.has('source')) options.fail('Pass source in the URL or --source, not both.');
     target ??= { args: {} };
     target.args.source = targetSource;
   }
@@ -85,7 +85,7 @@ export async function runShow(args: CommandInput, context: ShowContext = {}): Pr
     publishResult('show', { url, reused_tab: false }, printUrl ? url : `Opened browser: ${url}`, options.has('--json'), context.out ?? console.log);
   } catch (error) {
     if (!(error instanceof Error)) throw error;
-    error.message = error.message.replace(/\nHint: query \w+[^\n]*/g, '\nCheck the handle and instance directory; use aside show to open the selector.');
+    error.message = error.message.replace(/\nHint: query \w+[^\n]*/g, '\nCheck the URL and instance directory. Use aside show to open the selector.');
     throw error;
   } finally {
     client.close();

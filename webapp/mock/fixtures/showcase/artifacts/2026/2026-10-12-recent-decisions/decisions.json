@@ -4,7 +4,7 @@
     "where": {
       "createdFrom": "2026-10-12",
       "or": [{ "search": "decision" }, { "search": "review" }],
-      "not": { "search": "#action/2026-10-12-cancelled" }
+      "not": { "search": "aside:/action/2026-10-12-cancelled" }
     }
   }
 }

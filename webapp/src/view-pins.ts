@@ -1,66 +1,81 @@
 import type { WebappSidebarItem, WebappSidebarSection } from '../../cli/src/core/types';
-import { artifactHandle, assertArtifactId, assertAttachmentFilename, parseArtifactHandle } from '../../cli/src/core/artifact-reference';
-import { entityKey } from '../../cli/src/core/record-reference';
+import { assertArtifactId, assertAttachmentFilename } from '../../cli/src/core/artifact-reference';
+import { formatResourceUrl, parseResourceUrl } from '../../cli/src/core/resource-url';
 import { buildRoute, parseRoute, type ViewState } from './route';
-import { parseEntityHandle } from './entity-reference';
+import { entityResourceTarget, resourceView } from './resource-navigation';
 import { dateHandle, parseDateHandle } from './date-reference';
 import { canonicalEntrySource } from './entry-source-reference';
 
-// Native URLs capture composed state without copying authorization/preview data.
-function nativeView(target: string, instance: string): ViewState | undefined {
-  if (!target.startsWith('aside://')) return undefined;
-  const prefix = `aside://${instance}/`;
-  if (!target.startsWith(prefix)) throw new Error('This sidebar target belongs to another instance.');
-  const route = target.slice(prefix.length);
+// Native timeline bookmarks can also contain a composed browser route.
+function nativeView(target: string, instance: string): ViewState {
+  const match = /^aside:(?:\/\/([^/]+))?\/(.*)$/.exec(target);
+  if (!match) throw new Error('Unsupported sidebar target.');
+  if (match[1] && match[1] !== instance) throw new Error('This sidebar target belongs to another instance.');
+  const route = match[2];
   const view = parseRoute(route);
   if (buildRoute(view) !== route) throw new Error('Invalid native sidebar target.');
   return view;
 }
 
-// Share the smart-element parsers used by content; rendering has no whitelist.
 export function sidebarView(item: WebappSidebarItem, instance: string): ViewState {
   const target = (item.timeline ?? item.entity)!;
-  const native = nativeView(target, instance);
-  if (native) {
-    if (item.timeline !== undefined && native.doc) throw new Error('A timeline target must open a flow.');
-    if (item.entity !== undefined && !native.doc && native.filter?.type !== 'entry') throw new Error('An entity target must open content.');
-    return native;
-  }
   const empty: ViewState = { filter: null, doc: null };
-  const entity = parseEntityHandle(target);
-  if (entity) return { ...empty, filter: entity,
-    doc: item.entity !== undefined && entity.type !== 'entry' ? { kind: 'detail' } : null,
-    ...(item.timeline !== undefined && entity.type === 'entry' ? { filter: null, jump: entity.id } : {}) };
   const date = parseDateHandle(target);
   if (date && item.timeline !== undefined) return date.end
     ? { ...empty, range: { start: date.start, end: date.end } } : { ...empty, date };
-  if (target.startsWith('#artifact/')) {
-    if (item.timeline !== undefined) return { ...empty, source: canonicalEntrySource(target) };
-    const ref = parseArtifactHandle(target)!;
-    assertArtifactId(ref.id);
-    if (ref.filename !== undefined) assertAttachmentFilename(ref.filename);
-    return { ...empty, doc: { kind: 'artifact', ...ref } };
+
+  const reference = parseResourceUrl(target);
+  if (reference) {
+    if (reference.instance && reference.instance !== instance) throw new Error('This sidebar target belongs to another instance.');
+    const { target: resource, query } = reference;
+    if (reference.region !== undefined || reference.fragment !== undefined || [...(query?.keys() ?? [])].some(key => !['view', 'source', 'search', 'range', 'order'].includes(key))) {
+      throw new Error('Invalid native sidebar target.');
+    }
+    if (resource.kind === 'artifact') {
+      assertArtifactId(resource.id);
+      if (resource.filename !== undefined) assertAttachmentFilename(resource.filename);
+    }
+    const views = query?.getAll('view') ?? [];
+    if (views.length < 2 && !views[0] && (resource.kind === 'project' || resource.kind === 'action' || resource.kind === 'entry')) {
+      const parameters = new URLSearchParams(query);
+      parameters.set('view', item.timeline === undefined ? 'detail' : 'timeline');
+      reference.query = parameters;
+    }
+    const view = resourceView(reference);
+    if (item.timeline !== undefined && resource.kind === 'artifact') {
+      return { ...empty, source: canonicalEntrySource(formatResourceUrl({ target: resource })) };
+    }
+    if (item.timeline !== undefined && view.doc) throw new Error('A timeline target must open a flow.');
+    if (item.entity !== undefined && !view.doc && view.filter?.type !== 'entry') throw new Error('An entity target must open content.');
+    return view;
   }
-  if (item.entity !== undefined || target.startsWith('#')) throw new Error('Unsupported sidebar handle.');
+  if (target.startsWith('aside:')) {
+    const view = nativeView(target, instance);
+    if (item.timeline !== undefined && view.doc) throw new Error('A timeline target must open a flow.');
+    if (item.entity !== undefined && !view.doc && view.filter?.type !== 'entry') throw new Error('An entity target must open content.');
+    return view;
+  }
+  if (item.entity !== undefined || /^(?:#(?:artifact|project|action|entry|date)\/)/.test(target)) throw new Error('Unsupported sidebar target.');
   return { ...empty, search: target };
 }
 
-export function viewPin(instance: string, view: ViewState, label: string): WebappSidebarItem {
+export function viewPin(_instance: string, view: ViewState, label: string): WebappSidebarItem {
   const route = buildRoute(view);
-  const focusHandle = view.filter && entityKey(view.filter.type, view.filter.id);
-  const nativeFocus = focusHandle && parseEntityHandle(focusHandle) ? focusHandle : undefined;
+  const focus = view.filter && entityResourceTarget(view.filter);
+  const local = focus && focus.kind !== 'occurrence' ? formatResourceUrl({ target: focus }) : undefined;
   if (view.doc) {
-    const entity = view.doc.kind === 'artifact' ? artifactHandle(view.doc.id, view.doc.filename)
-      : view.doc.kind === 'detail' && nativeFocus ? nativeFocus
-      : `aside://${instance}/${buildRoute({ filter: view.doc.kind === 'detail' ? view.filter : null, doc: view.doc })}`;
+    const target = view.doc.kind === 'resource' ? view.doc.target : view.doc.kind === 'detail' ? focus : view.doc;
+    const entity = target && (target.kind !== 'occurrence' || view.doc.kind === 'resource') ? formatResourceUrl({ target })
+      : target ? `aside:/${buildRoute({ filter: view.filter, doc: { kind: 'detail' } })}`
+      : 'aside:/?view=detail';
     return { label, entity };
   }
-  if (view.filter?.type === 'entry') return { label, entity: entityKey('entry', view.filter.id) };
+  if (view.filter?.type === 'entry' && local) return { label, entity: local };
   const layers = [view.source, view.filter, view.search, view.range, view.order].filter(Boolean).length;
-  const timeline = layers > 1 || view.order || view.jump || view.filter && !nativeFocus || view.search?.startsWith('#') || view.search?.startsWith('aside://') ? `aside://${instance}/${route}`
-    : view.source ?? nativeFocus
+  const timeline = layers > 1 || view.order || view.jump || view.filter && !local || view.search?.startsWith('#') || view.search?.startsWith('aside:') ? `aside:/${route}`
+    : view.source ?? local
     ?? (view.range ? dateHandle(view.range) : undefined) ?? (view.search || undefined)
-    ?? (view.date ? dateHandle(view.date) : `aside://${instance}/`);
+    ?? (view.date ? dateHandle(view.date) : 'aside:/');
   return { label, timeline };
 }
 

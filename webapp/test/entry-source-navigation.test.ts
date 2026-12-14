@@ -43,7 +43,7 @@ interface App {
 
 const project = '2026-10-04-program', otherProject = '2026-10-04-other';
 const sourceId = '2026-10-04-decisions', otherSourceId = '2026-10-04-reviews';
-const source = `#artifact/${sourceId}/decisions.json`, otherSource = `#artifact/${otherSourceId}/decisions.json`;
+const source = `aside:/artifact/${sourceId}/decisions.json`, otherSource = `aside:/artifact/${otherSourceId}/decisions.json`;
 const encodedSource = encodeURIComponent(source);
 const newest = '2026-10-04T11:00', middle = '2026-10-04T10:00', older = '2026-10-04T09:00', oldest = '2026-10-04T08:00';
 const scopedUrl = `/work/project/${project}?source=${encodedSource}&search=calmer`;
@@ -68,7 +68,7 @@ function definition(name: string): SourceDefinition {
 
 const fixtureSchema = buildSchema(`
   enum RecordOrder { CREATED_ASC CREATED_DESC }
-  input EntryBrowseWhere { project: ID, action: ID, search: String, createdFrom: String, createdTo: String }
+  input EntryBrowseWhere { projectId: ID, actionId: ID, contains: String, createdFrom: String, createdTo: String }
   input EntryWhere { ids: [ID!], search: String, createdFrom: String, createdTo: String, browse: EntryBrowseWhere, and: [EntryWhere!], or: [EntryWhere!], not: EntryWhere }
   type Entry { id: ID!, content: String! }
   type EntryPage { nodes: [Entry!]!, offset: Int!, count: Int!, totalCount: Int! }
@@ -87,9 +87,9 @@ function matchesWhere(entry: Entry, where: Record<string, any> = {}): boolean {
     && (!where.search || new RegExp(where.search, 'i').test(entry.content))
     && (!where.createdFrom || entry.meta.created.slice(0, 10) >= where.createdFrom)
     && (!where.createdTo || entry.meta.created.slice(0, 10) <= where.createdTo)
-    && (!browse.project || entryReferences(entry, { type: 'project', id: browse.project }))
-    && (!browse.action || entryReferences(entry, { type: 'action', id: browse.action }))
-    && matchesFlowSearch(entry, browse.search ?? '')
+    && (!browse.projectId || entryReferences(entry, { type: 'project', id: browse.projectId }))
+    && (!browse.actionId || entryReferences(entry, { type: 'action', id: browse.actionId }))
+    && matchesFlowSearch(entry, browse.contains ?? '')
     && (!browse.createdFrom || rangeBoundary(entry.meta.created) >= rangeBoundary(browse.createdFrom))
     && (!browse.createdTo || rangeBoundary(entry.meta.created) <= rangeBoundary(browse.createdTo, true))
     && (!where.and || where.and.every((part: Record<string, any>) => matchesWhere(entry, part)))
@@ -104,11 +104,11 @@ async function setup(route = scopedUrl, preview = false, large = false, authored
   localStorage.setItem('animSpeed', '0');
   vi.stubGlobal('IntersectionObserver', class { observe() {} unobserve() {} disconnect() {} });
   const data = snapshotFixture('work');
-  data.instance!.body = 'An instance overview with the existing context. #date/2026-10-04T09:30';
+  data.instance!.body = 'An instance overview with the existing context. aside:/date/2026-10-04T09:30';
   data.instance!.manifest.config = { webapp: { sidebar: [{ title: 'Agent views', items: [
     { timeline: source, label: 'Recent decisions' }, { timeline: otherSource, label: 'Recent reviews' },
   ] }] } };
-  data.projects[0][1].body = `The full project body. [Related entry](#entry/${newest})`;
+  data.projects[0][1].body = `The full project body. [Related entry](aside:/entry/${newest})`;
   data.projects.push([otherProject, { frontMatter: { name: 'Other program', created: oldest }, body: '' }]);
   data.indexes.projects.push({ id: otherProject, description: 'Other program' });
   const entries: Entry[] = large ? Array.from({ length: 60 }, (_, index) => {
@@ -117,7 +117,7 @@ async function setup(route = scopedUrl, preview = false, large = false, authored
       weekFile: getMondayOfWeek(new Date(`${date}T00:00:00`)) };
   }) : [
     { meta: { created: newest, projects: [project], actions: ['2026-10-04-task'] },
-      content: `A calmer release decision. #project/${project} #action/2026-10-04-task [Source notes](../../assets/notes.md)`, weekFile: '2026-09-28' },
+      content: `A calmer release decision. aside:/project/${project} aside:/action/2026-10-04-task [Source notes](../../assets/notes.md)`, weekFile: '2026-09-28' },
     { meta: { created: middle, projects: [project] }, content: 'A calmer routine note.', weekFile: '2026-09-28' },
     { meta: { created: older, projects: [otherProject] }, content: 'A calmer release review.', weekFile: '2026-09-28' },
     { meta: { created: oldest, projects: [project] }, content: 'A release decision without the phrase.', weekFile: '2026-09-28' },
@@ -315,7 +315,7 @@ describe('agent entry views in the native application', () => {
     expect(document.querySelector('[aria-label="Clear date range"]')).not.toBeNull();
     expect(document.querySelector('[aria-label="Clear entry source"]')).not.toBeNull();
     expect(entryArguments(requests.at(-1)!.request).where).toEqual({ and: [definition('Decisions').variables!.predicate,
-      { browse: { project, search: 'release', createdFrom: range.start, createdTo: range.end } }] });
+      { browse: { projectId: project, contains: 'release', createdFrom: range.start, createdTo: range.end } }] });
     document.querySelector<HTMLButtonElement>('[aria-label="Clear date range"]')!.click();
     await vi.waitFor(() => expect(api.state.range).toBeUndefined());
     await vi.waitFor(() => expect(ids()).toEqual([newest, oldest]));
@@ -367,7 +367,7 @@ describe('agent entry views in the native application', () => {
       const url = new URL(link!.href);
       expect(url.searchParams.get('source'), selector).toBe(source);
       expect(url.searchParams.get('order'), selector).toBe('CREATED_ASC');
-      expect(url.searchParams.get('range'), selector).toBe('#date/2026-10-04/2026-10-04');
+      expect(url.searchParams.get('range'), selector).toBe('aside:/date/2026-10-04/2026-10-04');
       expect(url.searchParams.get('search'), selector).toBe('release');
     }
     // The Overview is inspected beside the flow it was opened from, so its
@@ -376,7 +376,7 @@ describe('agent entry views in the native application', () => {
     const url = new URL(date.href);
     expect(url.pathname).toBe(`/work/project/${project}/date/2026-10-04T09:30`);
     expect(url.searchParams.get('source')).toBe(source); expect(url.searchParams.get('order')).toBe('CREATED_ASC');
-    expect(url.searchParams.get('range')).toBe('#date/2026-10-04/2026-10-04');
+    expect(url.searchParams.get('range')).toBe('aside:/date/2026-10-04/2026-10-04');
     await goToDate(date);
     await vi.waitFor(() => expect(document.querySelector('#flow .is-target')?.getAttribute('data-entry-id')).toBe(oldest));
     expect(location.pathname + location.search).toBe(url.pathname + url.search);
@@ -410,7 +410,7 @@ describe('agent entry views in the native application', () => {
     await api.jumpToEntry(newest, true, null, 'center', true, 0, 'lookup');
     expect(api.state).toMatchObject({ source, filter: { type: 'project', id: project }, range, order: 'CREATED_ASC' });
     expect(api.state.search).toBe(''); expect(ids()).toEqual([oldest, newest]);
-    expect(new URLSearchParams(location.search).get('range')).toBe('#date/2026-10-04/2026-10-04');
+    expect(new URLSearchParams(location.search).get('range')).toBe('aside:/date/2026-10-04/2026-10-04');
   });
 
   it('pages the native cards and reaches older exact entries and dates through the source', async () => {
@@ -448,7 +448,7 @@ describe('agent entry views in the native application', () => {
     const { api, ids, requests } = await setup();
     expect(ids()).toEqual([newest]);
     expect(entryArguments(requests[0].request).where).toEqual({ and: [
-      definition('Decisions').variables!.predicate, { browse: { project, search: 'calmer' } },
+      definition('Decisions').variables!.predicate, { browse: { projectId: project, contains: 'calmer' } },
     ] });
     expect(document.getElementById('source-filter')!.hidden).toBe(false);
     expect(document.getElementById('filter-pill')!.hidden).toBe(false);
@@ -472,7 +472,7 @@ describe('agent entry views in the native application', () => {
     const originalSections = structuredClone(data.instance!.manifest.config!.webapp!.sidebar!);
     document.getElementById('btn-workspace-pin')!.click();
     await vi.waitFor(() => expect(sidebarWrites).toHaveLength(1));
-    const pinned = `aside://work/${buildRoute({ source, filter: { type: 'project', id: project }, search: 'calmer', doc: null })}`;
+    const pinned = `aside:/${buildRoute({ source, filter: { type: 'project', id: project }, search: 'calmer', doc: null })}`;
     await vi.waitFor(() => expect(data.instance!.manifest.config!.webapp!.sidebar!.flatMap(section => section.items)).toContainEqual(expect.objectContaining({ timeline: pinned })));
     expect(data.instance!.manifest.config!.webapp!.sidebar![0]).toEqual(originalSections[0]);
     document.getElementById('nav-entries')!.click();
@@ -491,7 +491,7 @@ describe('agent entry views in the native application', () => {
 
   it('retries a Pin against a newer declaration without losing concurrent agent sections', async () => {
     const { api, data, sidebarWrites, sidebarAttempts, beforeNextSidebarWrite } = await setup();
-    const added = { title: 'New agent section', items: [{ entity: `#project/${otherProject}` }] };
+    const added = { title: 'New agent section', items: [{ entity: `aside:/project/${otherProject}` }] };
     beforeNextSidebarWrite(() => { data.instance!.manifest.config!.webapp!.sidebar!.push(added); });
     document.getElementById('btn-workspace-pin')!.click();
     await vi.waitFor(() => expect(sidebarWrites).toHaveLength(1));
@@ -560,7 +560,7 @@ describe('agent entry views in the native application', () => {
     await vi.waitFor(() => expect(sidebarWrites).toHaveLength(1));
     expect(sidebarWrites[0]).toEqual(expect.arrayContaining([agentSection]));
     await vi.waitFor(() => expect(store.getInstance()!.manifest.config!.webapp!.sidebar!.flatMap(section => section.items))
-      .toContainEqual(expect.objectContaining({ timeline: expect.stringContaining('aside://work/') })));
+      .toContainEqual(expect.objectContaining({ timeline: expect.stringContaining('aside:/') })));
     const pinned = structuredClone(store.getInstance()!.manifest.config!.webapp!.sidebar);
     earlier?.apply();
     expect(store.getInstance()!.manifest.config!.webapp!.sidebar).toEqual(pinned);
@@ -577,7 +577,7 @@ describe('agent entry views in the native application', () => {
     pinFromMore();
     await vi.waitFor(() => expect(sidebarWrites).toHaveLength(1));
     // The expanded record, not the flow beneath it, is the pinned view.
-    expect(sidebarWrites[0]).toContainEqual({ items: [expect.objectContaining({ entity: `#project/${project}` })] });
+    expect(sidebarWrites[0]).toContainEqual({ items: [expect.objectContaining({ entity: `aside:/project/${project}` })] });
     await vi.waitFor(() => expect(record.textContent).toContain('The agent revised the project body.'));
     await vi.waitFor(() => expect(document.getElementById('flow')!.textContent).toContain('revised by the agent'));
     expect(requests).toHaveLength(before + 1);
@@ -616,7 +616,7 @@ describe('agent entry views in the native application', () => {
     data.instance!.body = 'The agent updated the instance understanding.';
     pinFromMore();
     await vi.waitFor(() => expect(sidebarWrites).toHaveLength(1));
-    expect(sidebarWrites[0]).toContainEqual({ items: [expect.objectContaining({ entity: 'aside://work/detail' })] });
+    expect(sidebarWrites[0]).toContainEqual({ items: [expect.objectContaining({ entity: 'aside:/?view=detail' })] });
     await vi.waitFor(() => expect(overview.textContent).toContain('updated the instance understanding'));
   });
 
@@ -766,7 +766,7 @@ describe('agent entry views in the native application', () => {
   });
 
   it('keeps an unavailable source explicit instead of rendering the default flow or an empty result', async () => {
-    const missing = '#artifact/2026-10-04-unavailable/decisions.json';
+    const missing = 'aside:/artifact/2026-10-04-unavailable/decisions.json';
     const { api, ids, requests } = await setup(`/work/?source=${encodeURIComponent(missing)}`);
     expect(api.state.source).toBe(missing); expect(ids()).toEqual([]); expect(requests).toEqual([]);
     expect(document.getElementById('query-flow-notice')!.textContent).toContain('Retry');

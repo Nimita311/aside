@@ -32,6 +32,7 @@ describe('automation diagnostic retention', () => {
   it('expires inactive jobs by completion age and retains durable claims', () => {
     const expired = record('expired', DIAGNOSTIC_RETENTION_DAYS);
     const directory = start(expired);
+    writeFileSync(join(directory, 'answer.md'), 'Private final answer');
     storage.claim(expired.key, 123);
     start(record('recent-finish', 90, {finished: new Date(now - day).toISOString()}));
     start(record('other-job', 31, {key: JSON.stringify([expired.root, 'instance work', 'removed'])}));
@@ -126,14 +127,43 @@ describe('automation diagnostic retention', () => {
     expect(readFileSync(target, 'utf8')).toBe('Keep outside contents');
   });
 
+  it('retains the exit and waits for a slow timeline write through a concurrent purge', async () => {
+    const root = join(temporary, 'instance'); mkdirSync(root);
+    const {key, definedIn} = record('sample', 0);
+    const worker = new Worker(new URL('../dist/automation-worker.js', import.meta.url), {
+      workerData: {storage: storagePath, wakeBinary: '/fixtures/no-wake-helper'},
+    });
+    const messages: any[] = [];
+    worker.on('message', message => messages.push(message));
+    try {
+      await vi.waitFor(() => expect(messages.some(m => m.type === 'status')).toBe(true), {timeout: 5000});
+      const declaration = {schedule: {at: new Date(Date.now() + 500).toISOString()},
+        run: {script: process.execPath, args: ['-e', 'console.log("report")']}, resultProjects: ['2026-10-17-reports']};
+      worker.postMessage({type: 'replace', sources: [{key, definedIn, root, instance: 'work', declaration,
+        executionContext: readExecutionContextSnapshot(root)}]});
+      const request = () => messages.find(m => m.type === 'host-request' && m.operation === 'result');
+      await vi.waitFor(() => expect(request()).toBeDefined(), {timeout: 5000});
+      expect(storage.history(key)[0]).toMatchObject({status: 'succeeded', exitCode: 0});
+      await new Promise(resolve => setTimeout(resolve, AUTOMATION_WORKER_TIMEOUT_MS + 100));
+      worker.postMessage({type: 'purge', id: 1, root});
+      await vi.waitFor(() => expect(messages.find(m => m.id === 1)?.result).toEqual({runs: 0}));
+      worker.postMessage({type: 'host-response', requestId: request().requestId, value: '2026-10-17T12:00'});
+      await vi.waitFor(() => expect(storage.history(key)[0]?.resultEntryId).toBe('2026-10-17T12:00'));
+      expect(storage.history(key)[0].resultError).toBeUndefined();
+    } finally {await worker.terminate();}
+  }, 20_000);
+
   it('protects a finished delegation until its host completion and final save settle', async () => {
     const root = join(temporary, 'instance'); mkdirSync(root);
+    writeFileSync(join(root, 'aside.md'), '---\nid: work\n---\n');
+    mkdirSync(join(root, 'artifacts', '2026'), {recursive: true});
+    writeFileSync(join(root, 'artifacts', '2026', '2026-10-17-instructions.md'), '---\nname: Instructions\ncreated: 2026-10-17T09:00\n---\n\nComplete the task.');
     writeFileSync(join(root, '.aside'), JSON.stringify({execution: {models: {external: {
       command: process.execPath, args: ['-e', 'process.stdin.resume()'],
     }}}}));
     const source = delegationSource(root, 'work', '2026-10-17-task', {frontMatter: {
       name: 'Work', created: '2026-10-17T09:00',
-      delegation: {run: {model: 'external', prompt: '#artifact/2026-10-17-instructions'}},
+      delegation: {run: {model: 'external', prompt: '2026-10-17-instructions'}},
     }, body: ''});
     source.executionContext = readExecutionContextSnapshot(root);
     const priorRunTime = Date.now() - 1_000;
@@ -146,20 +176,21 @@ describe('automation diagnostic retention', () => {
     const messages: any[] = [];
     worker.on('message', message => {
       messages.push(message);
-      if (message.type === 'delegation-request' && message.operation === 'prepare') {
-        worker.postMessage({type: 'delegation-response', requestId: message.requestId, value: {source}});
+      if (message.type === 'host-request' && message.operation === 'prepare') {
+        worker.postMessage({type: 'host-response', requestId: message.requestId, value: {source}});
       }
     });
     try {
       await vi.waitFor(() => expect(messages.some(message => message.type === 'status')).toBe(true), workerWait);
       worker.postMessage({type: 'delegate', id: 1, source});
-      await vi.waitFor(() => expect(messages.some(message => message.type === 'delegation-request' && message.operation === 'complete')).toBe(true), workerWait);
-      const completion = messages.find(message => message.type === 'delegation-request' && message.operation === 'complete');
+      await vi.waitFor(() => expect(messages.some(message => message.type === 'host-request' && message.operation === 'complete')).toBe(true), workerWait);
+      const completion = messages.find(message => message.type === 'host-request' && message.operation === 'complete');
       expect(storage.history(source.key)).toHaveLength(AUTOMATION_HISTORY_LIMIT + 1);
       worker.postMessage({type: 'purge', id: 2, root});
       await vi.waitFor(() => expect(messages.find(message => message.type === 'maintenance' && message.id === 2)?.result).toEqual({runs: AUTOMATION_HISTORY_LIMIT}), workerWait);
       expect(storage.history(source.key).map(run => run.id)).toEqual([completion.run.id]);
-      worker.postMessage({type: 'delegation-response', requestId: completion.requestId, value: '2026-10-17-result'});
+      expect(storage.history(source.key)[0].prompt).toContain('Complete the task.');
+      worker.postMessage({type: 'host-response', requestId: completion.requestId, value: '2026-10-17-result'});
       await vi.waitFor(() => expect(storage.history(source.key)[0]?.actionId).toBe('2026-10-17-result'), workerWait);
       worker.postMessage({type: 'purge', id: 3, root});
       await vi.waitFor(() => expect(messages.find(message => message.type === 'maintenance' && message.id === 3)?.result).toEqual({runs: 1}), workerWait);

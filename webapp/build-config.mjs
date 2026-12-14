@@ -57,6 +57,9 @@ export const buildOptions = {
   entryPoints: { app: 'src/app.ts', style: 'style.css', 'static-data': 'lib/static-store.ts' },
   bundle: true,
   platform: 'browser',
+  // The schema comes from cli/src. Resolve its parser and the webapp's
+  // validator against one copy of GraphQL.
+  alias: { graphql: path.join(webappDir, 'node_modules/graphql') },
   format: 'esm',
   splitting: true,
   outdir: 'dist',

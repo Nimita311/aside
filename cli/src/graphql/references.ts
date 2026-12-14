@@ -2,7 +2,7 @@ import { join, relative, resolve } from 'node:path';
 import { artifactHandle, artifactAttachmentRelativePath, assertArtifactId, assertAttachmentFilename } from '../core/artifact-reference.js';
 import type {AttachmentFile} from '../core/attachment-metadata.js';
 import {attachmentFiles} from '../mcp/attachments.js';
-import { extractContentReferences, type ContentReference } from '../core/content-reference.js';
+import { contentReferenceHandle, extractContentReferences, type ContentReference } from '../core/content-reference.js';
 import type { ParseIssue } from '../core/types.js';
 import type { Kind, RecordNode } from './query.js';
 
@@ -38,6 +38,8 @@ export function buildReferenceGraph(root: string, records: ReferenceRecords, opt
   attachments: ReadonlyMap<string, readonly AttachmentFile[]>;
   roots: readonly string[];
   signal?: AbortSignal;
+  localAuthority?: string;
+  resolveOccurrence?: (id: string) => RecordNode | undefined;
 }): ReferenceGraph {
   const targets = new Map<string, ReferenceTarget>();
   const targetPaths = new Map<string, string>();
@@ -59,16 +61,18 @@ export function buildReferenceGraph(root: string, records: ReferenceRecords, opt
     issues.push({ severity: 'error', code, file, message });
   };
   const roots = options.roots;
-  for (const kind of Object.keys(records) as Kind[]) for (const node of records[kind].values()) {
+  function register(node: RecordNode) {
     check();
+    if (targets.has(node.handle)) return;
     targets.set(node.handle, node);
     const filePath = referenceFilePath(node);
     if (filePath !== null) targetPaths.set(node.handle, relative(resolve(root), resolve(filePath)).split('\\').join('/'));
-    const body = kind === 'entry' ? node.record.content : node.record.body;
+    const body = node.kind === 'entry' ? node.record.content : node.record.body;
     const template = node.projected ? records.action.get(node.record.frontMatter.occurrence?.template) : undefined;
     const sourcePath = filePath ?? (template && referenceFilePath(template)) ?? join(root, 'actions');
     sources.push({ node, markdown: body, filePath: sourcePath, baseFile: relative(root, sourcePath).split('\\').join('/'), projected: node.projected });
   }
+  for (const collection of Object.values(records)) for (const node of collection.values()) register(node);
   for (const artifact of records.artifact.values()) {
     const filenames = [...new Set<string>(artifact.record.frontMatter.attachments ?? [])].sort();
     for (const observed of attachmentFiles(options.attachments.get(artifact.id), artifact.id, filenames)) {
@@ -90,20 +94,29 @@ export function buildReferenceGraph(root: string, records: ReferenceRecords, opt
     }
   }
   function targetHandle(ref: ContentReference): string | undefined {
-    if (ref.kind !== 'artifact') return `#${ref.kind}/${ref.id}`;
+    if (ref.kind !== 'artifact') return contentReferenceHandle(ref);
     try { assertArtifactId(ref.id); if (ref.filename !== undefined) assertAttachmentFilename(ref.filename); return artifactHandle(ref.id, ref.filename); }
     catch { return undefined; }
   }
+  // Occurrence URLs can discover projections during this scan. The iterator
+  // visits appended sources, and registration queues each handle only once.
   for (const source of sources) {
     check();
-    for (const ref of extractContentReferences(source.markdown, source.baseFile, roots)) {
+    for (const ref of extractContentReferences(source.markdown, source.baseFile, roots, undefined, {localAuthority: options.localAuthority})) {
       check();
-      const handle = targetHandle(ref);
+      let handle = targetHandle(ref);
       if (handle === undefined) {
         report(source.filePath, `Invalid ${ref.kind} reference: ${ref.id}${ref.filename === undefined ? '' : `/${ref.filename}`}`, 'content_reference_invalid');
         continue;
       }
-      const target = targets.get(handle);
+      let target = targets.get(handle);
+      if (target === undefined && ref.occurrence) {
+        target = options.resolveOccurrence?.(ref.id);
+        if (target) {
+          handle = target.handle;
+          register(target);
+        }
+      }
       if (target === undefined || (ref.filePath !== undefined && targetPaths.get(handle) !== ref.filePath)) {
         report(source.filePath, `Missing ${ref.filename === undefined ? ref.kind : 'attachment'} reference: ${handle}${ref.filePath === undefined ? '' : ` (${ref.filePath})`}`);
         continue;

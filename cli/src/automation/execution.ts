@@ -1,30 +1,45 @@
 import { AUTOMATION_PROMPT_MAX_BYTES, AUTOMATION_OUTPUT_MAX_BYTES, AUTOMATION_TERMINATE_TIMEOUT_MS } from '../core/system-config.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createWriteStream } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { assertArtifactPrompt, automationName, namedModel, timeoutMs, type ResolvedModel } from '../core/automation.js';
+import { formatResourceUrl } from '../core/resource-url.js';
+import { readLaunchInstructions } from '../source/automation-prompt.js';
 import { builtinModel, executablePath, killProcessGroup } from './models.js';
-import { delegationIdentity } from './delegation.js';
+import { delegationIdentity, delegationResourceTarget } from './delegation.js';
 import {assertExecutionCwd} from '../runtime/execution-cwd.js';
 import {resolveExecutionContext} from '../core/execution-context.js';
 import type { ScheduledJob } from './scheduler.js';
 import { RunStorage, type RunRecord } from './storage.js';
+import { AgentAnswer } from './agent-answer.js';
 
-export function wrapPrompt(job: ScheduledJob, prompt: string): string {
-  assertArtifactPrompt(prompt);
-  const context = job.delegation
+function launchPrompt(job: ScheduledJob, id: string): string {
+  assertArtifactPrompt(id);
+  const {instance, delegation} = job;
+  const context = delegation
     ? "This is an Aside action delegation. The user has delegated an action to you to complete. A successful exit marks this action done. Follow the user's instructions autonomously."
     : "This is an Aside automation execution. The user scheduled this work to run automatically. Follow the user's instructions autonomously.";
-  const owner = job.delegation ? `Action: #action/${job.delegation.id}\n`
-    : job.definedIn.startsWith('#project/') ? `Project: ${job.definedIn}\n` : '';
-  const name = job.delegation ? '' : `Automation name: ${automationName(job.key)}\n`;
-  return `${context}
+  const projectId = job.definedIn.startsWith('#project/') ? job.definedIn.slice('#project/'.length) : undefined;
+  const owner = delegation
+    ? `Delegation: ${formatResourceUrl({instance, target: delegationResourceTarget(delegation.id, delegation.action)})}`
+    : `Automation: ${formatResourceUrl({instance, target: {kind: 'automation', projectId, name: automationName(job.key)}})}`;
+  const source = formatResourceUrl({instance, target: {kind: 'artifact', id}});
+  const instructions = readLaunchInstructions(job.root, instance, id);
+  const prompt = `${context}
 
-Instance: ${job.instance}
-${owner}${name}User's instruction: ${prompt}`;
+${owner}
+
+The following user instructions are reproduced verbatim from ${source}
+
+${instructions}`;
+  if (Buffer.byteLength(prompt) > AUTOMATION_PROMPT_MAX_BYTES) {
+    throw new Error(`Launch prompt for ${source} exceeds ${AUTOMATION_PROMPT_MAX_BYTES} bytes including execution context. Shorten the instructions.`);
+  }
+  return prompt;
 }
 // Launches resolve exactly as discovery does: explicit paths against the
 // execution cwd, bare names on absolute PATH entries only, never the cwd.
@@ -48,7 +63,8 @@ export class AutomationRunner {
   private children = new Set<{ child: ChildProcess; cancel: () => void; done: Promise<void> }>();
   private closed = false;
   private runs = new Set<Promise<RunRecord>>();
-  constructor(private storage: RunStorage, private changed: () => void = () => {}) {}
+  constructor(private storage: RunStorage, private changed: () => void = () => {},
+    private saveResult?: (instance: string, run: RunRecord, directory: string) => Promise<string | undefined>) {}
   run(job: ScheduledJob, occurrence: number): Promise<void> {
     return this.launch(job, occurrence).done.then(() => {});
   }
@@ -65,6 +81,7 @@ export class AutomationRunner {
     return {record, directory: outputDir, done: work};
   }
   private async runObserved(job: ScheduledJob, run: RunRecord, outputDir: string): Promise<RunRecord> {
+    const instance = job.instance;
     try {
       const { config, cwd } = resolveExecutionContext(job.executionContext);
       assertExecutionCwd(cwd);
@@ -80,9 +97,7 @@ export class AutomationRunner {
         if (!model) throw new Error(`Model ${JSON.stringify(selection)} is not configured in ${join(job.root, '.aside')} or has no recorded built-in identity`);
         run.model = { name: selection, ...model };
         ({ command, args } = modelCommand(model));
-        prompt = wrapPrompt(job, job.definition.run.prompt);
-        if (!prompt.trim() || Buffer.byteLength(prompt) > AUTOMATION_PROMPT_MAX_BYTES) throw new Error('Execution prompt is empty or too large');
-        run.prompt = prompt;
+        prompt = launchPrompt(job, job.definition.run.prompt);
       }
       // The record keeps the declared command; the launch uses its resolution.
       run.command = command; run.args = args;
@@ -91,11 +106,25 @@ export class AutomationRunner {
       await this.execute(run, outputDir, executable, args, cwd, prompt, timeoutMs(job.definition.timeout));
     } catch (error) { run.status = 'failed'; run.error = (error as Error).message; }
     run.finished = new Date().toISOString();
-    this.storage.save(run); this.storage.prune(job.key); this.changed();
+    // Persist the observed exit before the host writes anything. Retention
+    // must leave the run and its logs alone until that write is acknowledged.
+    this.storage.save(run);
+    if (this.saveResult && !job.delegation && run.definition.resultProjects?.length && !run.resultError) {
+      const release = this.storage.protect(run);
+      try {
+        try { run.resultEntryId = await this.saveResult(instance, run, outputDir); }
+        catch (error) { run.resultError = (error as Error).message; }
+        this.storage.save(run);
+      } finally { release(); }
+    }
+    this.storage.prune(job.key); this.changed();
     return run;
   }
   private async execute(run: RunRecord, directory: string, command: string, args: string[], cwd: string, prompt: string | undefined, timeout: number): Promise<void> {
     const child = spawn(command, args, { cwd, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
+    // A failed spawn can return a child without a PID and emit an error later.
+    // Only expose instructions in run history once a process actually started.
+    if (child.pid !== undefined && prompt !== undefined) run.prompt = prompt;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let termination: Promise<void> | undefined;
     const groupAlive = () => {
@@ -121,19 +150,24 @@ export class AutomationRunner {
         closed();
       });
     };
-    const output = (stream: NodeJS.ReadableStream, name: string) => {
+    const answer = run.definition.resultProjects?.length && run.model && 'engine' in run.model
+      ? new AgentAnswer(run.model.engine) : undefined;
+    const output = (stream: NodeJS.ReadableStream, name: 'stdout' | 'stderr') => {
       let bytes = 0;
       const limit = new Transform({ transform(chunk: Buffer, _encoding, callback) {
+        if (name === 'stdout') answer?.write(chunk);
         const remaining = AUTOMATION_OUTPUT_MAX_BYTES - bytes;
         if (remaining > 0) this.push(chunk.subarray(0, remaining));
+        if (remaining >= 0 && chunk.length > remaining) (run.truncated ??= []).push(name);
         bytes += chunk.length; callback();
       } });
-      return pipeline(stream, limit, createWriteStream(join(directory, name), { mode: 0o600 })).catch(error => { stop('cancelled'); throw error; });
+      return pipeline(stream, limit, createWriteStream(join(directory, name + '.log'), { mode: 0o600 })).catch(error => { stop('cancelled'); throw error; });
     };
-    const streams = [output(child.stdout!, 'stdout.log'), output(child.stderr!, 'stderr.log')];
+    const streams = [output(child.stdout!, 'stdout'), output(child.stderr!, 'stderr')];
     // Consume logging failures immediately, then await all results below.
     for (const work of streams) void work.catch(() => {});
-    child.stdin!.on('error', () => {});
+    let inputError: Error | undefined;
+    child.stdin!.on('error', error => {inputError = error;});
     child.stdin!.end(prompt);
     const done = new Promise<void>(resolveDone => {
       child.once('spawn', () => { run.pid = child.pid; this.storage.save(run); });
@@ -151,6 +185,18 @@ export class AutomationRunner {
       await done;
       for (const result of await Promise.allSettled(streams)) {
         if (result.status === 'rejected') throw result.reason;
+      }
+      // A short-lived command can exit zero while a large prompt is still
+      // being written. Never complete a delegation after a failed delivery.
+      if (prompt && run.status === 'succeeded' && (inputError || !child.stdin!.writableFinished)) {
+        throw new Error(`Could not send the full agent prompt: ${inputError?.message ?? 'stdin closed early'}`);
+      }
+      if (answer && run.status === 'succeeded') {
+        try {
+          const {text, truncated} = answer.finish();
+          if (truncated) (run.truncated ??= []).push('answer');
+          if (text.trim()) await writeFile(join(directory, 'answer.md'), text, {mode: 0o600, flag: 'wx'});
+        } catch (error) { run.resultError = (error as Error).message; }
       }
     } finally {
       clearTimeout(timer);

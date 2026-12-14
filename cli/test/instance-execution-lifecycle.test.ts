@@ -59,7 +59,7 @@ afterEach(async () => {
 
 function fixture(watch = false, periodic = 50) {
   const root = join(directory, 'instance'); mkdirSync(root);
-  writeFileSync(join(root, 'aside.md'), `---\nid: execution-owner\nautomations:\n  model:\n    schedule: {at: 2099-01-01T00:00:00Z}\n    run: {model: external, prompt: "#artifact/2026-10-08-instructions"}\n---\n`);
+  writeFileSync(join(root, 'aside.md'), `---\nid: execution-owner\nautomations:\n  model:\n    schedule: {at: 2099-01-01T00:00:00Z}\n    run: {model: external, prompt: "2026-10-08-instructions"}\n---\n`);
   const config = join(root, '.aside');
   writeFileSync(config, `execution:\n  models:\n    external: {command: ${JSON.stringify(process.execPath)}}\n`);
   if (!watch) vi.spyOn(Store.prototype, 'watch').mockImplementation(() => {});

@@ -2,7 +2,7 @@ import { ATTACHMENT_POLL_INTERVAL_MS } from '../core/system-config.js';
 import { existsSync, lstatSync, mkdirSync, unlinkSync } from 'node:fs';
 import {isDeepStrictEqual} from 'node:util';
 import type { Stats } from 'node:fs';
-import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+import { basename, dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { watch as chokidarWatch } from 'chokidar';
 import { InstanceReadCache, readInstanceData, readInstanceIndexes, type InstanceFile } from '../core/reader.js';
 import { assertManagedPath, readManagedText, isManagedInstancePath, type ManagedReadOptions } from '../core/managed-path.js';
@@ -19,8 +19,9 @@ import {readExecutionContextSnapshot} from './execution-context.js';
 import {publishReadonly, publishTransportSnapshot} from './publication.js';
 import {sourceDiagnostic, sourceHealthPublication, type SourceHealth, type SourceHealthPublication, type SourceRecordKind} from './source-health.js';
 import {type ExecutionContextSnapshot} from '../core/execution-context.js';
-import { assertRecurrence, assertRecurrenceUpdate, assertOccurrence, occurrenceKey, recurrenceIssues, type RecurrenceSchedule } from '../core/recurrence.js';
+import { assertRecurrence, assertRecurrenceUpdate, assertOccurrence, CompiledRecurrence, occurrenceKey, recurrenceIssues, type RecurrenceSchedule } from '../core/recurrence.js';
 import type { CoreRecords, DataSnapshot } from '../core/data-snapshot.js';
+import { isInstanceId } from '../core/identity.js';
 import { MANIFEST_FILE, readInstanceRecordResult, readManifestResult, emptyManifest } from '../core/instance.js';
 import { serializeProject, serializeAction, serializeArtifact, serializeAttachments } from './serialize.js';
 import {prepareArtifactSource, type ArtifactSourceOptions} from './artifact-source.js';
@@ -51,6 +52,11 @@ import type {
 } from '../core/types.js';
 import { errorMessage } from '../core/error.js';
 import {weekFileId} from '../core/record-reference.js';
+import { managedFileAliasResolver } from '../core/managed-file-alias.js';
+import { artifactAttachmentRelativePath } from '../core/artifact-reference.js';
+import { extractContentReferences, extractSidebarContentReferences, type ContentReference } from '../core/content-reference.js';
+import { formatResourceUrl, isLocalResourceUrl, markdownResourceUrls, parseResourceUrl, type ResourceTarget } from '../core/resource-url.js';
+import { checkoutInfo } from '../core/worktree.js';
 import {renderMarkdownBodyEdits, type MarkdownBodyEdit, type MarkdownBodyPatch, type MarkdownBodyTarget} from './bulk-markdown.js';
 import {removeIndexRows, removeWeeklyEntry} from './record-deletion.js';
 
@@ -157,6 +163,9 @@ export class Store {
   private executionContext!: ExecutionContextSnapshot;
   private attachmentFiles = new Map<string, readonly AttachmentFile[]>();
   private referenceRoots: readonly string[] = [];
+  private qualifiedResourceScopeConfirmed = true;
+  private localResourceAuthority?: string;
+  private mutationResourceAuthority?: string | null;
   private recordRevision = 0;
   private readonly indexRevisions: Record<IndexKind, number> = { notes: 0, projects: 0, actions: 0, artifacts: 0 };
   private get entries(): Entry[] { return this.core.getEntries(); }
@@ -181,6 +190,20 @@ export class Store {
   getExecutionContext(): ExecutionContextSnapshot {return this.published().executionContext;}
   getAttachmentFiles(id: string): readonly AttachmentFile[] {return this.published().attachmentFiles.get(id) ?? EMPTY_LIST;}
   getReferenceRoots(): readonly string[] {return this.published().referenceRoots;}
+  getLocalResourceAuthority(): string | undefined {
+    return this.mutationResourceAuthority === undefined ? this.localResourceAuthority : this.mutationResourceAuthority ?? undefined;
+  }
+  withQualifiedResourceAuthority<T>(authority: string | null, effect: () => T): T {
+    const previous = this.mutationResourceAuthority;
+    this.mutationResourceAuthority = authority;
+    try { return effect(); }
+    finally { this.mutationResourceAuthority = previous; }
+  }
+  setQualifiedResourceScope(confirmed: boolean): void {
+    if (confirmed === this.qualifiedResourceScopeConfirmed) return;
+    this.qualifiedResourceScopeConfirmed = confirmed;
+    this.buildRelationships();
+  }
   getSourceHealth(): SourceHealth {return this.published().sourceHealth.corpus;}
   getManifestSourceHealth(): SourceHealth {return this.published().sourceHealth.manifest;}
   getRecordSourceHealth(kind: SourceRecordKind, id: string): SourceHealth {
@@ -847,6 +870,88 @@ export class Store {
     return prepareArtifactSource(this, id, options);
   }
 
+  private assertResourceAddressesAvailable(sourceUrl: string, body: string,
+    removed: (target: ResourceTarget) => boolean, nextInstance?: ParseResult<InstanceRecord>, attachmentId?: string): void {
+    const snapshot = new Store(this.dataDir, {reconcile: false, strictUtf8: true});
+    try {
+      const health = snapshot.getSourceHealth();
+      if (!health.complete || (nextInstance?.issues ?? health.issues).some(issue =>
+        issue.code === 'invalid_webapp_config' || issue.code === 'invalid_webapp_sidebar')) {
+        const detail = health.issue?.file ? ` in ${health.issue.file}` : '';
+        throw new Error(`Incoming references could not be fully checked${detail}.`);
+      }
+      const authority = this.getLocalResourceAuthority();
+      const instance = nextInstance?.value ?? snapshot.getInstance();
+      const instanceUrl = 'aside:/';
+      const blocked = (target: ResourceTarget, source: string) => {
+        if (removed(target)) throw new Error(`Cannot remove ${formatResourceUrl({target})}: incoming reference from ${source}.`);
+      };
+      const check = (url: ReturnType<typeof parseResourceUrl>, source: string) => {
+        if (!url || !isLocalResourceUrl(url, authority)) return;
+        blocked(url.target, source);
+        const querySource = attachmentId && url.query?.get('source');
+        const attachment = querySource ? parseResourceUrl(querySource) : undefined;
+        if (attachment?.target.kind === 'artifact' && isLocalResourceUrl(attachment, authority)) blocked(attachment.target, source);
+      };
+      const roots = attachmentId ? snapshot.getReferenceRoots() : [];
+      const fileAlias = attachmentId ? managedFileAliasResolver(this.dataDir, roots, undefined,
+        posix.dirname(artifactAttachmentRelativePath(attachmentId, 'attachment')), message => { throw new Error(message); }) : undefined;
+      const checkAttachment = (ref: ContentReference, source: string) => {
+        if (ref.kind !== 'artifact' || ref.id !== attachmentId || ref.filename === undefined) return;
+        if (ref.filePath === undefined || ref.filePath === artifactAttachmentRelativePath(ref.id, ref.filename)) {
+          blocked({kind: 'artifact', id: ref.id, filename: ref.filename}, source);
+        }
+      };
+      const checkBody = (markdown: string, source: string, path?: string) => {
+        for (const url of markdownResourceUrls(markdown)) check(url, source);
+        if (!attachmentId || !path) return;
+        const baseFile = relative(this.dataDir, path).split(sep).join('/');
+        for (const ref of extractContentReferences(markdown, baseFile, roots, fileAlias, {localAuthority: authority})) {
+          checkAttachment(ref, source);
+        }
+      };
+      const sources = snapshot.getArtifactReferenceSources();
+      for (const source of sources) {
+        const target = attachmentId ? parseResourceUrl(source.handle)?.target : undefined;
+        const path = target?.kind === 'entry' ? snapshot.getEntryFile(target.id)
+          : target?.kind === 'project' ? snapshot.getProjectFile(target.id)
+            : target?.kind === 'action' ? snapshot.getActionFile(target.id)
+              : target?.kind === 'artifact' ? snapshot.getArtifactFile(target.id) : undefined;
+        checkBody(source.handle === sourceUrl ? body : source.markdown, source.handle, path);
+      }
+      if (sourceUrl !== instanceUrl && !sources.some(source => source.handle === sourceUrl)) checkBody(body, sourceUrl);
+      if (instance) {
+        checkBody(instance.body, instanceUrl, join(this.dataDir, MANIFEST_FILE));
+        for (const section of instance.manifest.config?.webapp?.sidebar ?? []) for (const item of section.items) {
+          const value = item.timeline ?? item.entity;
+          check(value ? parseResourceUrl(value) : undefined, instanceUrl);
+          if (attachmentId && value && fileAlias) {
+            for (const ref of extractSidebarContentReferences(value, authority, fileAlias, false)) {
+              checkAttachment(ref, instanceUrl);
+            }
+          }
+        }
+      }
+    } finally {
+      snapshot.close();
+    }
+  }
+
+  assertArtifactAttachmentAddressesAvailable(id: string, filenames: readonly string[], prospectiveBody: string): void {
+    if (!filenames.length) return;
+    const removed = new Set(filenames);
+    this.assertResourceAddressesAvailable(formatResourceUrl({target: {kind: 'artifact', id}}), prospectiveBody,
+      target => target.kind === 'artifact' && target.id === id && target.filename !== undefined && removed.has(target.filename),
+      undefined, id);
+  }
+
+  private assertAutomationAddressesAvailable(before: Record<string, unknown> | undefined, after: Record<string, unknown> | undefined,
+    sourceUrl: string, body: string, projectId?: string, nextInstance?: ParseResult<InstanceRecord>): void {
+    const removed = new Set(Object.keys(before ?? {}).filter(name => !Object.hasOwn(after ?? {}, name)));
+    if (removed.size) this.assertResourceAddressesAvailable(sourceUrl, body,
+      target => target.kind === 'automation' && target.projectId === projectId && removed.has(target.name), nextInstance);
+  }
+
   // Manifest writes publish the same serialized value into the loaded cache.
   // Source enumeration and history rebinding remain lifecycle work.
   saveInstance(serialized: string, fields: readonly string[], original?: string): void {
@@ -856,6 +961,10 @@ export class Store {
     const parsed = parseInstanceRecord(serialized);
     const instance = parsed.value;
     const before = original ?? readManagedText(this.dataDir, file);
+    if (serialized !== before && fields.some(field => field === 'automations' || field === 'automationEdits')) {
+      const previous = parseInstanceRecord(before).value.manifest.automations;
+      this.assertAutomationAddressesAvailable(previous, instance.manifest.automations, 'aside:/', instance.body, undefined, parsed);
+    }
     if (serialized !== before) persistMutationWrite(this, {kind: 'instance', id: previous, effect: 'UPDATED', path: file, fields: [...fields]},
       () => writeFileCrashSafe(file, serialized, this.dataDir));
     try {
@@ -870,6 +979,7 @@ export class Store {
         });
       }
       this.core.upsertInstance(instance);
+      if (previous !== instance.manifest.id) this.localResourceAuthority = undefined;
       this.issues = issues;
       this.publishSourceChange();
     } catch (error) {
@@ -883,8 +993,13 @@ export class Store {
     assertManagedPath(this.dataDir, file, 'file', true);
     const serialized = serializeProject(frontMatter, body, file, fields, automationEdits, relatedProjectEdits);
     const persisted = parseProjectFile(serialized).value;
+    const source = this.readSource(file);
+    if (source !== undefined && (fields === undefined || fields.includes('automations') || automationEdits)) {
+      this.assertAutomationAddressesAvailable(parseProjectFile(source).value.frontMatter.automations, persisted.frontMatter.automations,
+        formatResourceUrl({target: {kind: 'project', id}}), persisted.body, id);
+    }
     mkdirSync(dirname(file), { recursive: true });
-    if (this.readSource(file) !== serialized) persistMutationWrite(this, {kind: 'project', id, effect: existsSync(file) ? 'UPDATED' : 'CREATED', path: file},
+    if (source !== serialized) persistMutationWrite(this, {kind: 'project', id, effect: existsSync(file) ? 'UPDATED' : 'CREATED', path: file},
       () => writeFileCrashSafe(file, serialized, this.dataDir));
     this.core.upsertEntity('project', id, persisted);
     this.invalidateSnapshots();
@@ -931,6 +1046,26 @@ export class Store {
       if (previous?.occurrence && JSON.stringify(previous.occurrence) !== JSON.stringify(frontMatter.occurrence)) throw new Error('Occurrence provenance is immutable.');
       for (const [otherId, other] of this.getActions()) if (otherId !== id && other.frontMatter.occurrence && occurrenceKey(other.frontMatter.occurrence) === occurrenceKey(frontMatter.occurrence)) throw new Error(`Occurrence is already saved as ${otherId}.`);
     } else if (previous?.occurrence) throw new Error('Occurrence provenance cannot be removed.');
+    const occurrence = frontMatter.occurrence;
+    const inherited = !previous && occurrence ? this.getAction(occurrence.template)?.frontMatter.delegation : undefined;
+    const clearingDelegation = (previous?.delegation !== undefined || inherited !== undefined) && frontMatter.delegation === undefined;
+    const changedRecurrence = previous?.recurrence !== undefined && JSON.stringify(previous.recurrence) !== JSON.stringify(frontMatter.recurrence);
+    if (clearingDelegation || changedRecurrence) {
+      const originalBySavedAction = this.getOccurrenceOriginals(id);
+      const before = changedRecurrence ? previous!.recurrence!.map(schedule => new CompiledRecurrence(schedule)) : [];
+      const after = changedRecurrence ? frontMatter.recurrence!.map(schedule => new CompiledRecurrence(schedule)) : [];
+      this.assertResourceAddressesAvailable(formatResourceUrl({target: {kind: 'action', id}}), persisted.body, target => {
+        if (target.kind === 'delegation' && clearingDelegation
+          && (target.original === undefined ? target.actionId === id
+            : occurrence ? target.actionId === occurrence.template && target.original === occurrence.original
+              : target.actionId === id && !originalBySavedAction.has(target.original))) return true;
+        if (!changedRecurrence) return false;
+        const original = target.kind === 'occurrence' && target.templateId === id ? target.original
+          : target.kind === 'delegation' && target.actionId === id ? target.original : undefined;
+        return original !== undefined && !originalBySavedAction.has(original)
+          && before.some(rule => rule.contains(id, original)) && !after.some(rule => rule.contains(id, original));
+      });
+    }
     mkdirSync(dirname(file), { recursive: true });
     const accepted = new Map(this.recurrenceHistory);
     if (frontMatter.recurrence) accepted.set(id, structuredClone(frontMatter.recurrence));
@@ -1245,21 +1380,26 @@ export class Store {
     this.attachmentFiles = new Map([...this.artifacts].map(([id, artifact]) =>
       [id, readAttachmentFiles(this.dataDir, id, artifact.frontMatter.attachments ?? [])]));
     const sources = artifactReferenceSources(this.core.getRecords());
-    const traversed = collectArtifactReferenceSources(this.dataDir, sources, this.artifacts);
+    const checkout = checkoutInfo(this.dataDir);
+    this.localResourceAuthority = !this.qualifiedResourceScopeConfirmed || checkout.worktree?.linked || checkout.error || !isInstanceId(this.manifest.id)
+      ? undefined : this.manifest.id;
+    const authority = this.localResourceAuthority;
+    const traversed = collectArtifactReferenceSources(this.dataDir, sources, this.artifacts, undefined, authority);
     this.referencedArtifactFiles = traversed.attachments;
     this.refreshAttachmentWatches();
     this.issues = this.issues.filter(sourceDiagnostic);
     const sourceFile = (handle: string): string => {
-      if (handle.startsWith('#entry/')) return this.files.notes.get(handle.slice(7)) ?? handle;
-      if (handle.startsWith('#project/')) return this.files.projects.get(handle.slice(9)) ?? handle;
-      if (handle.startsWith('#action/')) return this.files.actions.get(handle.slice(8)) ?? handle;
+      const target = parseResourceUrl(handle)?.target;
+      if (target?.kind === 'entry') return this.files.notes.get(target.id) ?? handle;
+      if (target?.kind === 'project') return this.files.projects.get(target.id) ?? handle;
+      if (target?.kind === 'action') return this.files.actions.get(target.id) ?? handle;
       const ref = parseArtifactHandle(handle);
       if (!ref) return handle;
       if (ref.filename === undefined) return this.files.artifacts.get(ref.id) ?? handle;
       return artifactAttachmentPath(this.dataDir, ref.id, ref.filename);
     };
     this.issues = [...this.issues, ...traversed.issues.map(issue => ({ ...issue, file: relative(this.dataDir, sourceFile(issue.file!)) }))];
-    this.core.deriveRelations(traversed.sources, new Set(traversed.availableAttachments));
+    this.core.deriveRelations(traversed.sources, new Set(traversed.availableAttachments), authority);
     this.invalidateSnapshots();
     this.publishSourceChange();
   }

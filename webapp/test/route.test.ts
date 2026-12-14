@@ -94,8 +94,21 @@ describe('view route round-trip', () => {
     expect(parseRoute(`${buildRoute(view)}?search=another+entry`)).toEqual(view);
   });
 
+  it('round-trips managed resource inspection routes', () => {
+    const targets = [
+      { kind: 'automation', projectId: '2026-10-12-aurora', name: 'Weekly review' },
+      { kind: 'delegation', actionId: '2026-10-12-review' },
+      { kind: 'occurrence', templateId: '2026-10-12-standup', original: '2026-10-19T09:30:00Z' },
+      { kind: 'automation-run', id: '0daffbd9-4298-47ca-abbe-f6edce2883ce' },
+    ] as const;
+    for (const target of targets) {
+      const view = { filter: null, doc: { kind: 'resource', target } } as const;
+      expect(parseRoute(buildRoute(view))).toEqual(view);
+    }
+  });
+
   it('round-trips an entry source through browsing and document return contexts', () => {
-    const source = '#artifact/2026-10-18-决策/queries.json';
+    const source = 'aside:/artifact/2026-10-18-%E5%86%B3%E7%AD%96/queries.json';
     const states: ViewState[] = [
       flow,
       { filter: { type: 'project', id: '2026-05-02-migration' }, doc: null },
@@ -118,7 +131,7 @@ describe('view route round-trip', () => {
   });
 
   it('retains unknown valid source identities and canonicalizes their query parameters', () => {
-    const source = '#artifact/2026-10-18-not-installed/arbitrary.json';
+    const source = 'aside:/artifact/2026-10-18-not-installed/arbitrary.json';
     const state = { ...flow, source, search: 'review' };
     expect(parseRoute(`?search=review&source=${encodeURIComponent(source)}&mockSession=preview`)).toEqual(state);
     expect(buildRoute(state)).toBe(`?source=${encodeURIComponent(source)}&search=review`);
@@ -236,13 +249,13 @@ describe('instance locations', () => {
 describe('timeline range and ordering state', () => {
   it('round-trips independent range/order with query, focus and search', () => {
     const view: ViewState = { filter: { type: 'action', id: '2026-10-04-review' }, doc: null,
-      source: '#artifact/2026-10-04-review/arbitrary.json', search: 'calmer',
+      source: 'aside:/artifact/2026-10-04-review/arbitrary.json', search: 'calmer',
       range: { start: '2026-10-01', end: '2026-10-30' }, order: 'CREATED_ASC' };
     expect(parseRoute(buildRoute(view))).toEqual(view);
     expect(parseRoute(buildRoute({ ...view, source: undefined }))).toEqual({ ...view, source: undefined });
   });
   it('ignores invalid authored URL ranges/orders and validates generated ranges', () => {
-    expect(parseRoute('?range=%23date%2F2026-02-30%2F2026-03-01&order=DEADLINE_ASC')).toEqual(flow);
+    expect(parseRoute('?range=aside%3A%2Fdate%2F2026-02-30%2F2026-03-01&order=DEADLINE_ASC')).toEqual(flow);
     expect(() => buildRoute({ ...flow, range: { start: '2026-10-30', end: '2026-10-01' } })).toThrow('Invalid date range');
   });
 });

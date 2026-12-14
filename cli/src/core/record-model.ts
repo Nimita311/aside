@@ -1,7 +1,8 @@
 // The shared, I/O-free record model. Loaders own discovery and completeness;
 // these derivations operate only on authored record content and metadata.
 import type { Entry, Project, Action, Artifact } from './types.js';
-import { entityKey, entryEntityIds, weekFilePath, entityFilePath, extractAssetLinks, type AssetLink } from './record-reference.js';
+import { entityKey, entryMentions, weekFilePath, entityFilePath, extractAssetLinks, type AssetLink } from './record-reference.js';
+import { formatResourceUrl, parseResourceUrl } from './resource-url.js';
 import { artifactHandle, parseArtifactHandle, extractArtifactReferences, type ArtifactReferenceSource } from './artifact-reference.js';
 
 export interface RecordCollection {
@@ -14,12 +15,12 @@ export interface RecordCollection {
 export function artifactReferenceSources(records: RecordCollection): ArtifactReferenceSource[] {
   return [
     ...records.entries.map(entry => ({
-      handle: `#entry/${entry.meta.created}`, markdown: entry.content,
+      handle: formatResourceUrl({target: {kind: 'entry', id: entry.meta.created}}), markdown: entry.content,
       projects: entry.meta.projects, actions: entry.meta.actions,
     })),
-    ...[...records.projects].map(([id, project]) => ({ handle: `#project/${id}`, markdown: project.body, projects: [id] })),
-    ...[...records.actions].map(([id, action]) => ({ handle: `#action/${id}`, markdown: action.body, actions: [id] })),
-    ...[...records.artifacts].map(([id, artifact]) => ({ handle: `#artifact/${id}`, markdown: artifact.body })),
+    ...[...records.projects].map(([id, project]) => ({ handle: formatResourceUrl({target: {kind: 'project', id: id}}), markdown: project.body, projects: [id] })),
+    ...[...records.actions].map(([id, action]) => ({ handle: formatResourceUrl({target: {kind: 'action', id: id}}), markdown: action.body, actions: [id] })),
+    ...[...records.artifacts].map(([id, artifact]) => ({ handle: formatResourceUrl({target: {kind: 'artifact', id: id}}), markdown: artifact.body })),
   ];
 }
 
@@ -38,7 +39,7 @@ export interface Relations {
   artifactsByEntity: Map<string, string[]>; // record handle → contextually associated artifact ids
 }
 
-export function buildRelations(records: RecordCollection, sources: readonly ArtifactReferenceSource[], availableAttachments?: ReadonlySet<string>): Relations {
+export function buildRelations(records: RecordCollection, sources: readonly ArtifactReferenceSource[], availableAttachments?: ReadonlySet<string>, localAuthority?: string): Relations {
   const rel: Relations = {
     entriesByEntity: new Map(),
     actionsByProject: new Map(),
@@ -73,15 +74,14 @@ export function buildRelations(records: RecordCollection, sources: readonly Arti
   // read "tagged together", the design's source of truth for relations.
   for (const entry of [...records.entries].sort(newestFirst)) {
     const { created, projects = [], actions = [] } = entry.meta;
-    const allProjects = entryEntityIds(entry, 'project');
-    const allActions = entryEntityIds(entry, 'action');
-    for (const id of allProjects) add(rel.entriesByEntity, entityKey('project', id), created);
-    for (const id of allActions) add(rel.entriesByEntity, entityKey('action', id), created);
+    const mentions = entryMentions(entry.content, localAuthority);
+    for (const id of [...projects, ...mentions.projects]) add(rel.entriesByEntity, entityKey('project', id), created);
+    for (const id of [...actions, ...mentions.actions]) add(rel.entriesByEntity, entityKey('action', id), created);
     for (const p of projects) for (const a of actions) {
       add(rel.actionsByProject, p, a);
       add(rel.projectsByAction, a, p);
     }
-    const assets = extractAssetLinks(entry.content, weekFilePath(entry.weekFile));
+    const assets = extractAssetLinks(entry.content, weekFilePath(entry.weekFile), localAuthority);
     for (const asset of assets) {
       for (const id of projects) addAsset(entityKey('project', id), asset);
       for (const id of actions) addAsset(entityKey('action', id), asset);
@@ -106,12 +106,12 @@ export function buildRelations(records: RecordCollection, sources: readonly Arti
       pushUnique(rel.relatedProjects, id, { id: r.project, description: r.description, reverse: false }, (a, b) => a.id === b.id && a.reverse === b.reverse);
       pushUnique(rel.relatedProjects, r.project, { id, description: r.description, reverse: true }, (a, b) => a.id === b.id && a.reverse === b.reverse);
     }
-    for (const asset of extractAssetLinks(project.body, entityFilePath('project', id))) {
+    for (const asset of extractAssetLinks(project.body, entityFilePath('project', id), localAuthority)) {
       addAsset(entityKey('project', id), asset);
     }
   }
   for (const [id, action] of [...records.actions].sort(([a], [b]) => descending(a, b))) {
-    for (const asset of extractAssetLinks(action.body, entityFilePath('action', id))) {
+    for (const asset of extractAssetLinks(action.body, entityFilePath('action', id), localAuthority)) {
       addAsset(entityKey('action', id), asset);
     }
   }
@@ -120,7 +120,7 @@ export function buildRelations(records: RecordCollection, sources: readonly Arti
     const sourceArtifact = parseArtifactHandle(source.handle);
     if (sourceArtifact?.filename !== undefined) continue;
     const own = sourceArtifact?.id;
-    for (const ref of extractArtifactReferences(source.markdown)) {
+    for (const ref of extractArtifactReferences(source.markdown, localAuthority)) {
       if (ref.id === own || !records.artifacts.has(ref.id)) continue;
       // Invalid references remain visible in prose but never create a
       // relationship or a filesystem request.
@@ -130,7 +130,8 @@ export function buildRelations(records: RecordCollection, sources: readonly Arti
       if (ref.filename !== undefined && !(availableAttachments?.has(handle)
         ?? records.artifacts.get(ref.id)!.frontMatter.attachments?.includes(ref.filename))) continue;
       if (ref.filename === undefined) add(rel.artifactBacklinks, ref.id, source.handle);
-      if (source.handle.startsWith('#entry/')) add(rel.artifactsByEntity, source.handle, ref.id);
+      const sourceTarget = parseResourceUrl(source.handle)?.target;
+      if (sourceTarget?.kind === 'entry') add(rel.artifactsByEntity, entityKey('entry', sourceTarget.id), ref.id);
       for (const project of source.projects ?? []) {
         add(rel.projectsByArtifact, ref.id, project);
         add(rel.artifactsByEntity, entityKey('project', project), ref.id);

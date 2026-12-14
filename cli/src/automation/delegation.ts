@@ -6,6 +6,11 @@ import type { AutomationSource, ScheduledJob } from './scheduler.js';
 
 export interface DelegationSource { id: string; action: Action; excludedOriginals?: string[] }
 export interface DelegationTarget { id: string; action: Action; at: number }
+export function delegationResourceTarget(id: string, action: Action) {
+  const occurrence = id.startsWith('~') ? action.frontMatter.occurrence : undefined;
+  return {kind: 'delegation' as const, actionId: occurrence?.template ?? id, original: occurrence?.original};
+}
+
 // A saved occurrence delegates under its projection's handle, any other action under its own.
 const delegationHandle = (id: string, action: Action) => `#action/${action.frontMatter.occurrence ? projectionId(action.frontMatter.occurrence) : id}`;
 export function delegationKey(root: string, id: string, action: Action): string {

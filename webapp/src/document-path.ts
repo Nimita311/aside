@@ -22,7 +22,7 @@ export function documentFilePath(doc: DocRef, filter: EntityRef | null): string 
 // artifact supplies the implicit single-attachment rule for an artifact URL;
 // an explicit attachment is authoritative even before that record is loaded.
 export function documentIsHtml(doc: DocRef | null, artifact?: Artifact): boolean {
-  if (!doc || doc.kind === 'detail') return false;
+  if (!doc || doc.kind === 'detail' || doc.kind === 'resource') return false;
   const path = doc.kind === 'asset' ? doc.path
     : doc.filename ?? (artifact ? artifactContentFilename(artifact) : undefined);
   return path !== undefined && assetMediaKind(path) === 'webpage';

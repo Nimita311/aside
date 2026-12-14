@@ -17,27 +17,27 @@ describe('entryReferences', () => {
   });
 
   it('matches an inline body mention with no metadata tag', () => {
-    const e = entry({}, 'Action item: #action/2026-03-18-check-shelf-labels must close before the library opens');
+    const e = entry({}, 'Action item: aside:/action/2026-03-18-check-shelf-labels must close before the library opens');
     expect(entryReferences(e, { type: 'action', id: '2026-03-18-check-shelf-labels' })).toBe(true);
   });
 
   it('matches an inline mention at the very end of the content', () => {
-    const e = entry({}, 'Reading room plans for #project/2025-07-09-reading-room');
+    const e = entry({}, 'Reading room plans for aside:/project/2025-07-09-reading-room');
     expect(entryReferences(e, { type: 'project', id: '2025-07-09-reading-room' })).toBe(true);
   });
 
   it('does not match a longer id that the ref id merely prefixes', () => {
-    const e = entry({}, 'see #action/2026-03-18-check-shelf-labels-v2 later');
+    const e = entry({}, 'see aside:/action/2026-03-18-check-shelf-labels-v2 later');
     expect(entryReferences(e, { type: 'action', id: '2026-03-18-check-shelf-labels' })).toBe(false);
   });
 
   it('does not cross entity types', () => {
-    const e = entry({}, 'mentions #project/2025-09-22-book-repairs inline');
+    const e = entry({}, 'mentions aside:/project/2025-09-22-book-repairs inline');
     expect(entryReferences(e, { type: 'action', id: '2025-09-22-book-repairs' })).toBe(false);
   });
 
   it('matches an entry ref only by its own id', () => {
     expect(entryReferences(entry({ created: '2026-03-20T10:00' }), { type: 'entry', id: '2026-03-20T10:00' })).toBe(true);
-    expect(entryReferences(entry({ created: '2026-03-20T10:00' }, '#entry/2026-03-19T09:00'), { type: 'entry', id: '2026-03-19T09:00' })).toBe(false);
+    expect(entryReferences(entry({ created: '2026-03-20T10:00' }, 'aside:/entry/2026-03-19T09:00'), { type: 'entry', id: '2026-03-19T09:00' })).toBe(false);
   });
 });

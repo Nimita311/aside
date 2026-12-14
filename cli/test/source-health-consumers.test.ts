@@ -50,7 +50,7 @@ describe('features consume lifecycle source health', () => {
     const artifact = createArtifact(store, {name: 'Prompt', description: 'Prompt', body: 'Published instructions.'}, now);
     const health = vi.spyOn(store, 'getRecordSourceHealth').mockReturnValue(unavailable);
     const diagnostics = forbidRawDiagnostics();
-    const input = normalizeMutationArguments('updateInstance', {input: {automations: {upsert: [{name: 'task', schedule: {at: '2099-01-01T00:00:00Z'}, run: {model: 'CUSTOM', prompt: {existingId: artifact.id}}}]}}}, {now});
+    const input = normalizeMutationArguments('updateInstance', {input: {automations: {upsert: [{name: 'task', schedule: {at: '2099-01-01T00:00:00Z'}, execution: {model: 'CUSTOM', instructionArtifact: {existingId: artifact.id}}}]}}}, {now});
     expect(() => prepareAutomationPrompts(store, input)).toThrow(ownerIssue.message);
     health.mockReturnValue(complete);
     expect(() => prepareAutomationPrompts(store, input)).not.toThrow();

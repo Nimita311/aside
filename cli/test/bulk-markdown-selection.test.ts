@@ -3,6 +3,7 @@ import {mkdtempSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {BulkMarkdownEdits} from '../src/daemon/bulk-markdown.js';
+import {BULK_MARKDOWN_RECEIPT_BYTES_LIMIT} from '../src/graphql/bulk-markdown.js';
 import {executeGraphQL} from '../src/graphql/schema.js';
 import {RegexWorkerPool} from '../src/mcp/search.js';
 import {handleCapture} from '../src/mcp/tools/capture.js';
@@ -79,6 +80,23 @@ describe('bulk Markdown selection and apply guards', () => {
     expect(edits.take(preview.planId!, () => {}).changes).toHaveLength(1);
   });
 
+  it('reserves space for an alias before starting even the first bulk apply', async () => {
+    const applied: string[] = [];
+    const result = await executeGraphQL(store, 'mutation', {document: `mutation {
+      aliased: applyBulkMarkdownEdit(planId: "large") { changedRecords }
+      applyBulkMarkdownEdit(planId: "same-size") { changedRecords }
+    }`}, {
+      applyBulkMarkdownEdit: async (planId, {checkReceiptBudget}) => {
+        checkReceiptBudget(BULK_MARKDOWN_RECEIPT_BYTES_LIMIT);
+        applied.push(planId);
+        return {root, instanceId: store.getManifest().id, result: {status: 'SUCCEEDED', changes: [], failures: []}};
+      },
+    });
+    expect(applied).toEqual(['same-size']);
+    expect(result.errors?.[0]).toMatchObject({path: ['aliased']});
+    expect(result.extensions).toMatchObject({complete: false, mutations: [{operation: 'applyBulkMarkdownEdit', error: null}]});
+  });
+
   it('checks the cumulative cost of earlier receipts before starting each bulk apply', async () => {
     const changes: MutationChange[] = Array.from({length: 10_000}, (_, index) => ({
       kind: 'project', id: String(index), path: join(root, 'projects', 'x'.repeat(200), `${index}.md`),
@@ -101,5 +119,6 @@ describe('bulk Markdown selection and apply guards', () => {
     expect(result.data).toEqual({first: {changedRecords: 10_000}, overflow: null, small: {changedRecords: 1}});
     expect(result.errors?.[0]).toMatchObject({path: ['overflow'], message: expect.stringContaining('separate request')});
     expect(result.extensions.mutations.map(receipt => receipt.changes.length)).toEqual([10_000, 1]);
+    expect(result.extensions.mutations.map(receipt => receipt.responseKey)).toEqual(['first', 'small']);
   });
 });

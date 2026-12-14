@@ -2,7 +2,7 @@ import { isMap } from 'yaml';
 import { stringifyYaml } from './yaml.js';
 import { assertAutomationDeclarations } from '../automation/declaration.js';
 import type { AutomationDeclarations } from './automation.js';
-import { assertArgList, assertArtifactPrompt, assertKnownKeys, assertNonblankText, assertTimeZone, mapping, modelSelector, timeoutMs } from './automation.js';
+import { assertArgList, assertArtifactPrompt, assertKnownKeys, assertNonblankText, assertResultProjects, assertTimeZone, mapping, modelSelector, timeoutMs } from './automation.js';
 import { compileSchedule } from '../automation/schedule.js';
 import { Temporal } from '@js-temporal/polyfill';
 import { mergeMetadata, metadataValue, parseMetadata } from './metadata.js';
@@ -15,6 +15,7 @@ export interface AutomationPatch {
   enabled?: boolean | null;
   timeout?: string | null;
   overlap?: 'latest' | 'skip' | null;
+  resultProjects?: string[] | null;
 }
 export interface AutomationEdits {
   upsert?: AutomationDeclarations | null;
@@ -22,11 +23,11 @@ export interface AutomationEdits {
   remove?: string[] | null;
 }
 
-function assertPatch(value: unknown): AutomationPatch {
+function assertPatch(value: unknown, projectExists?: (id: string) => boolean): AutomationPatch {
   const patch = mapping(value, 'automation patch');
   for (const [key, child] of Object.entries(patch)) {
     if (child === undefined) continue;
-    if (!['schedule', 'run', 'enabled', 'timeout', 'overlap'].includes(key)) throw new Error(`Unknown automation patch.${key}`);
+    if (!['schedule', 'run', 'enabled', 'timeout', 'overlap', 'resultProjects'].includes(key)) throw new Error(`Unknown automation patch.${key}`);
     if (key === 'schedule' || key === 'run') {
       const nested = mapping(child, `automation patch.${key}`);
       const allowed = key === 'schedule' ? ['cron', 'rrule', 'dtstart', 'timezone', 'at'] : ['script', 'args', 'model', 'prompt'];
@@ -54,19 +55,20 @@ function assertPatch(value: unknown): AutomationPatch {
         timeoutMs(child);
       }
       if (key === 'overlap' && child !== 'latest' && child !== 'skip') throw new Error('automation patch.overlap must be latest or skip');
+      if (key === 'resultProjects') assertResultProjects(child, projectExists);
     }
   }
   return structuredClone(patch) as AutomationPatch;
 }
 
-export function assertAutomationEdits(value: unknown): AutomationEdits {
+export function assertAutomationEdits(value: unknown, projectExists?: (id: string) => boolean): AutomationEdits {
   const input = mapping(value, 'automationEdits');
   assertKnownKeys(input, ['upsert', 'patch', 'remove'], 'automationEdits');
-  const upsert = input.upsert == null ? input.upsert as null | undefined : assertAutomationDeclarations(input.upsert);
+  const upsert = input.upsert == null ? input.upsert as null | undefined : assertAutomationDeclarations(input.upsert, projectExists);
   const patch: Record<string, AutomationPatch> = Object.create(null);
   if (input.patch != null) for (const [name, value] of Object.entries(mapping(input.patch, 'automationEdits.patch'))) {
     if (!name.trim() || name.includes('\0')) throw new Error('Automation names must be nonblank text');
-    try { patch[name] = assertPatch(value); }
+    try { patch[name] = assertPatch(value, projectExists); }
     catch (error) { throw new Error(`automationEdits.patch.${name}: ${(error as Error).message}`); }
   }
   const remove = input.remove;

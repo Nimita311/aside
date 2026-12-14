@@ -5,6 +5,8 @@ export interface DeletionCheck {
   id: string;
   handle: string;
   backlinks: readonly ManagedBacklink[];
+  /** An incomplete scan blocks deletion, but other blockers can follow a complete scan. */
+  issue?: string;
   blocker?: string;
 }
 
@@ -25,6 +27,6 @@ export function deletionCheckPayload(check: DeletionCheck) {
   return {
     id, handle, recovery,
     blocker: [check.blocker, backlinkBlocker].filter(Boolean).join(' ') || null,
-    backlinks: (args: BacklinkPagination) => managedBacklinkPage({handle, backlinks, issue: check.blocker}, args),
+    backlinks: (args: BacklinkPagination) => managedBacklinkPage(check, args),
   };
 }

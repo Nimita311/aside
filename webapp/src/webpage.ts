@@ -24,7 +24,7 @@ export function webpageFrame(title: string, path?: string, artifactId?: string):
   frame.setAttribute('loading', 'lazy');
   const attachment = path?.match(/^artifacts\/(\d{4})\/([^/]+)\/[^/]+$/);
   if (!artifactId && attachment && attachment[1] === attachment[2].slice(0, 4)) {
-    artifactId = parseArtifactHandle(`#artifact/${attachment[2]}`)?.id;
+    artifactId = parseArtifactHandle(`aside:/artifact/${attachment[2]}`)?.id;
   }
   sources.set(frame, { path, artifactId });
   return frame;

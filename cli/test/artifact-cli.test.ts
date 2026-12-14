@@ -40,8 +40,8 @@ describe('artifact CLI', () => {
       '--body-file', 'draft.md', '--file', 'diagram.bin=source.bin',
     ], root);
 
-    expect(output).toContain('#artifact/2026-10-02-plan');
-    expect(output).toContain('#artifact/2026-10-02-plan/diagram.bin');
+    expect(output).toContain('aside:/artifact/2026-10-02-plan');
+    expect(output).toContain('aside:/artifact/2026-10-02-plan/diagram.bin');
     const artifactDir = join(instance, 'artifacts', '2026');
     expect(readFileSync(join(artifactDir, '2026-10-02-plan.md'), 'utf8')).toContain('# Plan');
     expect(readFileSync(join(artifactDir, '2026-10-02-plan', 'diagram.bin'))).toEqual(binary);
@@ -58,7 +58,7 @@ describe('artifact CLI', () => {
       'update', '--id', '2026-10-02-screens', '--name', 'Desktop screens', '--body', 'Updated design', '--file', source,
     ], instance);
 
-    expect(output).toContain('#artifact/2026-10-02-screens');
+    expect(output).toContain('aside:/artifact/2026-10-02-screens');
     const file = join(instance, 'artifacts', '2026', '2026-10-02-screens.md');
     expect(readFileSync(file, 'utf8')).toContain('Desktop screens');
     expect(readFileSync(file, 'utf8')).toContain('Updated design');
@@ -73,7 +73,7 @@ describe('artifact CLI', () => {
       '--file', 'brief.pdf',
     ], root);
     const file = join(instance, 'artifacts', '2026', '2026-10-02-brief.md');
-    expect(await runArtifact(['query', '--detail', 'metadata'], instance)).toContain('target: #artifact/2026-10-02-brief/brief.pdf');
+    expect(await runArtifact(['query', '--detail', 'metadata'], instance)).toContain('target: aside:/artifact/2026-10-02-brief/brief.pdf');
     await runArtifact(['update', '--id', '2026-10-02-brief', '--body', '# Brief'], instance);
     expect(await runArtifact(['query', '--detail', 'metadata'], instance)).not.toContain('target:');
     expect(readFileSync(file, 'utf8')).toContain('# Brief');
@@ -87,7 +87,7 @@ describe('artifact CLI', () => {
       '--from', '2026-10-01', '--to', '2026-10-03', '--search', 'content', '--detail', 'full', '--limit', '1',
     ], instance);
     expect(output).toContain('1 of 2');
-    expect(output).toContain('#artifact/2026-10-02-');
+    expect(output).toContain('aside:/artifact/2026-10-02-');
     expect(output).toContain('content');
     const omitted = await runArtifact(['query', '--id', '2026-10-02-first', '--search', 'no match'], instance);
     expect(omitted).toContain('0 of 0');
@@ -154,7 +154,7 @@ describe('artifact CLI', () => {
       'update', '--id', '2026-10-02-brief', '--file', `new.pdf=${join(folder, 'old.pdf')}`, '--remove-file', 'old.pdf',
     ], instance);
     expect(output).toContain('attachments: [new.pdf]');
-    expect(output).toContain('target: #artifact/2026-10-02-brief/new.pdf');
+    expect(output).toContain('target: aside:/artifact/2026-10-02-brief/new.pdf');
     expect(existsSync(join(folder, 'old.pdf'))).toBe(false);
     expect(readFileSync(join(folder, 'new.pdf'), 'utf8')).toBe('original bytes');
     await runArtifact(['update', '--id', '2026-10-02-brief', '--remove-file', 'new.pdf'], instance);
@@ -177,8 +177,8 @@ describe('artifact CLI', () => {
     expect(existsSync(join(folder, '-h'))).toBe(true);
     const output = await runArtifact(['update', '--id', id, '--remove-file', '--prefix', '--remove-file=-h'], instance);
     expect(output).toContain('files_removed:');
-    expect(output).toContain(`#artifact/${id}/--prefix`);
-    expect(output).toContain(`#artifact/${id}/-h`);
+    expect(output).toContain(`aside:/artifact/${id}/--prefix`);
+    expect(output).toContain(`aside:/artifact/${id}/-h`);
     expect(existsSync(join(folder, '--prefix'))).toBe(false);
     expect(existsSync(join(folder, '-h'))).toBe(false);
     expect(await runArtifact(['query', '--id', id, '--detail', 'metadata'], instance)).not.toContain('attachments:');
@@ -193,7 +193,7 @@ describe('artifact CLI', () => {
     writeFileSync(join(yearDir, 'index.yaml'), '[unterminated\n');
     const output = await runArtifact(['query'], instance);
     expect(output).toContain('1 of 1');
-    expect(output).toContain('#artifact/2026-10-02-broken');
+    expect(output).toContain('aside:/artifact/2026-10-02-broken');
     expect(output).toContain('parsing issue');
     expect(output.match(/data loaded best-effort/g)).toHaveLength(1);
     expect(output).toContain('run aside instance validate for detail');
@@ -226,7 +226,7 @@ describe('artifact CLI', () => {
     const output = execFileSync('node', [
       bundle, 'artifact', 'create', '--dir', instance, '--name', 'Bundled', '--description', 'Bundled artifact',
     ], { encoding: 'utf8' });
-    expect(output).toMatch(/#artifact\/\d{4}-\d{2}-\d{2}-bundled/);
+    expect(output).toMatch(/aside:\/artifact\/\d{4}-\d{2}-\d{2}-bundled/);
     const query = execFileSync('node', [bundle, 'artifact', 'query', '--dir', instance, '--search', 'Bundled'], { encoding: 'utf8' });
     expect(query).toContain('1 of 1');
     expect(query).toContain('Bundled artifact');

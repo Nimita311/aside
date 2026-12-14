@@ -75,7 +75,7 @@ describe('one context document for summary and expanded modes', () => {
         name: 'Final review', created: '2026-10-12T09:00', scheduled: '2026-10-15T10:00',
         deadline: '2026-10-16', duration: 'PT30M', calendar: 'Work', resolution: 'done',
       },
-      body: 'Completed with #project/2026-10-12-launch.',
+      body: 'Completed with aside:/project/2026-10-12-launch.',
     };
     const summary = renderActionSummary(action, 'Review the launch.', options, {
       projects: ['2026-10-12-launch'], assets: [], stats: { entries: 2, projects: { open: 1, total: 1 } },

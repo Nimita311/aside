@@ -9,6 +9,9 @@ Run commands from `webapp/`.
   and preview controls.
 - `npm run build` builds the app and iframe client.
 - `npm test` runs typechecking and the rendering and interaction tests.
+- `npm run test:gfm` compares both Markdown views with the published GFM examples
+  in Chromium. Install it with `npx playwright install chromium --only-shell`.
+  Pass `-- /path/to/gfm.html` to use a saved copy of the specification offline.
 
 The [entity styles specimen](mock/entity-forms.html) is the finalized visual
 reference for metadata, prose, list, and title forms.

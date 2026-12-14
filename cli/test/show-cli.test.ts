@@ -15,13 +15,13 @@ import { CalClient } from '../src/mcp/calendar/client.js';
 import {availableInstances} from '../src/source/instance-admission.js';
 
 describe('show targets', () => {
-  const source = '#artifact/2026-10-05-review/decisions.json';
+  const source = 'aside:/artifact/2026-10-05-review/decisions.json';
   const query = new URLSearchParams({ source }).toString();
   it.each([
-    ['#project/2026-10-05-launch', { project: '2026-10-05-launch', detail: true }],
-    ['#action/2026-10-05-review', { action: '2026-10-05-review', detail: true }],
-    ['#entry/2026-10-05T12:30', { entry: '2026-10-05T12:30' }],
-    ['#artifact/2026-10-05-brief/diagram%20%231.svg', { artifact: '2026-10-05-brief', filename: 'diagram #1.svg' }],
+    ['aside:/project/2026-10-05-launch', { project: '2026-10-05-launch', detail: true }],
+    ['aside:/action/2026-10-05-review', { action: '2026-10-05-review', detail: true }],
+    ['aside:/entry/2026-10-05T12:30', { entry: '2026-10-05T12:30' }],
+    ['aside:/artifact/2026-10-05-brief/diagram%20%231.svg', { artifact: '2026-10-05-brief', filename: 'diagram #1.svg' }],
     ['aside://work', {}], ['aside://work/', {}],
     ['aside://work/project/2026-10-05-launch/detail', { project: '2026-10-05-launch', detail: true }],
     ['aside://work/action/2026-10-05-review/done', { action: '2026-10-05-review', detail: true }],
@@ -29,6 +29,10 @@ describe('show targets', () => {
     ['aside://work/action/2026-10-05-review/backlog', { action: '2026-10-05-review', detail: true }],
     ['aside://work/action/2026-10-05-%E4%BF%AE%E8%AE%A2', { action: '2026-10-05-修订', detail: true }],
     ['aside://work/entry/2026-10-05T12%3A30%3A15', { entry: '2026-10-05T12:30:15' }],
+    ['aside://work/action/a#fragment', { url: 'aside:/action/a#fragment' }],
+    ['aside://work/project/launch/region/status', { url: 'aside:/project/launch/region/status' }],
+    ['aside:/entry/2026-10-05T12:30/region/status', { url: 'aside:/entry/2026-10-05T12:30/region/status' }],
+    ['aside://work/project/launch/automation/weekly-review', { url: 'aside:/project/launch/automation/weekly-review' }],
     ['aside://work/2026-10-05T12:30', { entry: '2026-10-05T12:30' }],
     [`aside://work/?${query}`, { source }],
     [`aside://work?${query}`, { source }],
@@ -42,13 +46,13 @@ describe('show targets', () => {
 
   it.each([
     '', 'https://example.com/action/a', 'aside://WORK/action/a', 'aside://user@work/action/a',
-    'aside://work:24800/action/a', 'aside://work/action/a?change=done', 'aside://work/action/a#fragment',
+    'aside://work:24800/action/a', 'aside://work/action/a?change=done', '#action/2026-10-05-review',
     'aside://work/action/%2Foutside', 'aside://work/action/%ZZ', 'aside://work/action/a/unknown',
-    '#action/../outside', '#entry/2026-02-30T12:00', '#entry/2026-10-05T25:00',
-    '#artifact/not-an-id', '#artifact/2026-10-05-brief/%2Foutside', '#artifact/2026-10-05-brief/..',
+    'aside:/action/../outside', 'aside:/entry/2026-02-30T12:00', 'aside:/entry/2026-10-05T25:00',
+    'aside:/artifact/not-an-id', 'aside:/artifact/2026-10-05-brief/%2Foutside', 'aside:/artifact/2026-10-05-brief/..',
     'aside://work/?source=bad', 'aside://work/?source=2026-10-05-decisions&source=2026-10-05-other',
     'aside://work/?source=2026-10-05-decisions&change=done', 'aside://work/?source=',
-    `aside://work/?source=${encodeURIComponent('#artifact/2026-10-05-review')}`,
+    `aside://work/?source=${encodeURIComponent('aside:/artifact/2026-10-05-review')}`,
     'aside://work/?search=one&search=two',
   ])('rejects malformed targets %j', target => {
     expect(() => parseShowTarget(target)).toThrow();
@@ -85,16 +89,16 @@ describe('show command', () => {
   });
 
   it('opens a handle in the workspace instance', async () => {
-    await runShow(['#action/2026-10-05-review'], context);
+    await runShow(['aside:/action/2026-10-05-review'], context);
     expect(request).toHaveBeenCalledExactlyOnceWith('show', { instance: work, args: { action: '2026-10-05-review', detail: true } });
     expect(context.open).toHaveBeenCalledWith('http://localhost:24800/work/action/2026-10-05-review/detail');
   });
 
   it('opens an entry source alone, with a content handle, or as an explicit-directory URL', async () => {
-    const source = '#artifact/2026-10-05-review/decisions.json';
+    const source = 'aside:/artifact/2026-10-05-review/decisions.json';
     await runShow(['--source', source, '--dir', work], context);
     expect(request).toHaveBeenLastCalledWith('show', { instance: work, args: { source } });
-    await runShow(['#action/2026-10-05-review', '--source', source], context);
+    await runShow(['aside:/action/2026-10-05-review', '--source', source], context);
     expect(request).toHaveBeenLastCalledWith('show', { instance: work, args: { action: '2026-10-05-review', detail: true, source } });
     await runShow(['--source', source, '--dir', work, '--url'], context);
     expect(request).toHaveBeenLastCalledWith('show', { instance: work, args: { source } }, { read: true });
@@ -110,7 +114,7 @@ describe('show command', () => {
   });
 
   it('requests a validated object URL without navigating an open tab', async () => {
-    await runShow(['#action/2026-10-05-review', '--url'], context);
+    await runShow(['aside:/action/2026-10-05-review', '--url'], context);
     expect(request).toHaveBeenCalledExactlyOnceWith('show', {
       instance: work, args: { action: '2026-10-05-review', detail: true },
     }, { read: true });
@@ -142,7 +146,7 @@ describe('show command', () => {
   });
 
   it('uses the sole known instance for a handle outside its workspace', async () => {
-    await runShow(['#action/2026-10-05-review'], { ...context, cwd: '/nonexistent/aside-workspace' });
+    await runShow(['aside:/action/2026-10-05-review'], { ...context, cwd: '/nonexistent/aside-workspace' });
     expect(request).toHaveBeenLastCalledWith('show', { instance: work, args: { action: '2026-10-05-review', detail: true } });
   });
 
@@ -150,9 +154,9 @@ describe('show command', () => {
     const personal = join(root, 'personal');
     init(personal, { name: 'Personal', description: 'Other records' });
     request.mockResolvedValueOnce(availableInstances([work, personal]));
-    await expect(runShow(['#action/2026-10-05-review'], { ...context, cwd: root })).rejects.toThrow(/Pass --dir/);
+    await expect(runShow(['aside:/action/2026-10-05-review'], { ...context, cwd: root })).rejects.toThrow(/Pass --dir/);
     expect(context.open).not.toHaveBeenCalled();
-    await runShow(['#action/2026-10-05-review', `--dir=${personal}`], context);
+    await runShow(['aside:/action/2026-10-05-review', `--dir=${personal}`], context);
     expect(request).toHaveBeenLastCalledWith('show', { instance: personal, args: { action: '2026-10-05-review', detail: true } });
   });
 
@@ -183,15 +187,15 @@ describe('show command', () => {
   });
 
   it('prints help before filesystem checks and never constructs a client', async () => {
-    await runShow(['#action/a', '--dir=/missing', '--help'], context);
+    await runShow(['aside:/action/a', '--dir=/missing', '--help'], context);
     expect(context.out).toHaveBeenCalledWith(expect.stringContaining('Usage: aside show'));
     expect(context.client).not.toHaveBeenCalled();
     expect(context.open).not.toHaveBeenCalled();
   });
 
   it.each([
-    ['#action/a', '#action/b'], ['--target'], [''],
-    ['https://example.com'], ['--dir', 'work'], ['--unknown'], ['#action/a', 'extra'],
+    ['aside:/action/a', 'aside:/action/b'], ['--target'], [''],
+    ['https://example.com'], ['--dir', 'work'], ['--unknown'], ['aside:/action/a', 'extra'],
     ['--source', 'not-an-id'], ['--source', '2026-10-05-decisions', '--source', '2026-10-05-other'],
     ['aside://work/?source=2026-10-05-decisions', '--source', '2026-10-05-other'],
   ])('rejects invalid syntax %j before daemon startup', async (...args) => {
@@ -215,7 +219,7 @@ it('opens an artifact through the real daemon and validates missing objects befo
   try {
     expect(await daemon.listen()).toBe(true);
     const created = await owner.request<ToolResult>('tool', { instance: work, name: 'create_artifact', args: { name: 'Brief', description: 'Browser content', body: '# Brief' } });
-    const id = created.text.match(/#artifact\/([^\s]+)/)![1];
+    const id = created.text.match(/aside:\/artifact\/([^\s]+)/)![1];
     const context = { cwd: root, client: () => new DaemonClient({ paths }), open, out };
     await runShow([`aside://work/artifact/${id}`], context);
     expect(open).toHaveBeenCalledOnce();
@@ -238,19 +242,79 @@ it('opens an artifact through the real daemon and validates missing objects befo
       const sourceCreated = await owner.request<ToolResult>('tool', { instance: work, name: 'create_artifact', args: {
         name: 'Decision flow', description: 'Agent-defined entry flow', files: [{ source: definitionFile }],
       } });
-      const sourceId = sourceCreated.text.match(/#artifact\/([^\s]+)/)![1];
-      const source = `#artifact/${sourceId}/decisions.json`;
+      const sourceId = sourceCreated.text.match(/aside:\/artifact\/([^\s]+)/)![1];
+      const source = `aside:/artifact/${sourceId}/decisions.json`;
+      const attachment = async (reference: string) => fetch(new URL(`/-/api/instances/work/attachment?${new URLSearchParams({ url: reference })}`, url));
+      for (const reference of [source, `aside:/artifact/${sourceId}`]) {
+        const response = await attachment(reference);
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ query: '{ entries { nodes { id } } }' });
+      }
+      const orphanId = '2026-10-05-orphan';
+      const orphan = join(work, 'artifacts', '2026', orphanId);
+      mkdirSync(orphan, { recursive: true });
+      writeFileSync(join(orphan, 'private.json'), '{}');
+      expect((await attachment(`aside:/artifact/${orphanId}/private.json`)).status).toBe(404);
+      expect((await attachment(`aside://work/artifact/${sourceId}/decisions.json`)).status).toBe(400);
       await runShow(['--source', source, '--dir', work, '--url'], context);
       expect(out).toHaveBeenLastCalledWith(`${url.slice(0, url.indexOf('/artifact/') + 1)}?${new URLSearchParams({ source })}`);
       expect(navigate).not.toHaveBeenCalled();
       expect(open).not.toHaveBeenCalled();
-      await expect(runShow(['#artifact/2026-10-05-missing', '--dir', work, '--url'], context)).rejects.toThrow(/not found/);
+      await expect(runShow(['aside:/artifact/2026-10-05-missing', '--dir', work, '--url'], context)).rejects.toThrow(/not found/);
       expect(navigate).not.toHaveBeenCalled();
     } finally { navigate.mockRestore(); }
-    await expect(runShow(['#artifact/2026-10-05-missing', '--dir', work], context)).rejects.toThrow(/not found/);
+    await expect(runShow(['aside:/artifact/2026-10-05-missing', '--dir', work], context)).rejects.toThrow(/not found/);
     expect(open).not.toHaveBeenCalled();
   } finally {
     owner.close();
+    await daemon.shutdown();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it('opens an owner-qualified automation for inspection without dispatching it', async () => {
+  const root = realpathSync(mkdtempSync('/tmp/aside-show-job-'));
+  const paths = daemonPaths({ ASIDE_DAEMON_HOME: join(root, 'state') });
+  const work = join(root, 'work');
+  init(work, { name: 'Work', description: 'Automation inspection' });
+  const manifest = join(work, 'aside.md');
+  writeFileSync(manifest, readFileSync(manifest, 'utf8').replace('\n---\n', '\nautomations:\n  weekly/review:\n    schedule: {at: "2099-01-01T00:00:00Z"}\n    run: {script: review.sh}\n    enabled: false\n---\n'));
+  const projectDirectory = join(work, 'projects', '2026');
+  mkdirSync(projectDirectory, { recursive: true });
+  writeFileSync(join(projectDirectory, '2026-10-05-launch.md'), `---
+created: 2026-10-05T12:30
+name: Launch
+automations:
+  weekly/review:
+    schedule: {at: "2099-01-01T00:00:00Z"}
+    run: {script: project-review.sh}
+    enabled: false
+---
+`);
+  ensureDirs(paths);
+  writeKnown(paths, [work]);
+  const host = new InstanceHost(new CalClient(null));
+  const daemon = new Daemon({ paths, webPort: 0, host });
+  const open = vi.fn(async () => true), out = vi.fn();
+  try {
+    expect(await daemon.listen()).toBe(true);
+    const context = { cwd: root, client: () => new DaemonClient({ paths }), open, out };
+    await runShow(['aside://work/automation/weekly%2Freview', '--url'], context);
+    const address = out.mock.calls[0][0];
+    expect(address).toMatch(/\/work\/automation\/weekly%2Freview$/);
+    const { origin } = new URL(address);
+    const query = new URLSearchParams({ url: 'aside:/automation/weekly%2Freview' });
+    const inspection = await fetch(`${origin}/-/api/instances/work/resource?${query}`);
+    expect(inspection.status).toBe(200);
+    expect(await inspection.json()).toMatchObject({kind: 'automation', name: 'weekly/review', enabled: false, definition: {script: 'review.sh'}});
+    const projectTarget = 'aside:/project/2026-10-05-launch/automation/weekly%2Freview';
+    await runShow([projectTarget, '--dir', work, '--url'], context);
+    expect(out).toHaveBeenLastCalledWith(`${origin}/work/project/2026-10-05-launch/automation/weekly%2Freview`);
+    const projectInspection = await fetch(`${origin}/-/api/instances/work/resource?${new URLSearchParams({ url: projectTarget })}`);
+    expect(await projectInspection.json()).toMatchObject({ definition: { script: 'project-review.sh' } });
+    expect(open).not.toHaveBeenCalled();
+    await expect(runShow(['aside://work/automation/missing', '--url'], context)).rejects.toThrow(/unavailable/);
+  } finally {
     await daemon.shutdown();
     rmSync(root, { recursive: true, force: true });
   }
@@ -284,13 +348,13 @@ it.skipIf(!existsSync(bundle) || process.platform === 'win32')('the shipped show
     expect(readFileSync(receipt, 'utf8')).toMatch(/^http:\/\/localhost:/);
     expect(selector.stdout).toContain(`http://localhost:${port}/`);
     const created = await run('artifact', 'create', '--dir', work, '--name', 'Brief', '--description', 'Show the brief');
-    const handle = created.stdout.match(/#artifact\/[^\s]+/)![0];
+    const handle = created.stdout.match(/aside:\/artifact\/[^\s]+/)![0];
     const object = await run('show', handle, '--dir', work);
     expect(object.stderr).toBe('');
     expect(object.stdout).toContain('Opened browser:');
     expect(readFileSync(receipt, 'utf8')).toMatch(/^http:\/\/localhost:/);
     const objectUrl = object.stdout.trim().replace('Opened browser: ', '');
-    expect(objectUrl).toContain(`/artifact/${handle.slice('#artifact/'.length)}`);
+    expect(objectUrl).toContain(`/artifact/${handle.slice('aside:/artifact/'.length)}`);
     rmSync(receipt);
     const printed = await run('show', handle, '--dir', work, '--url');
     expect(printed.stdout.trim()).toBe(objectUrl);

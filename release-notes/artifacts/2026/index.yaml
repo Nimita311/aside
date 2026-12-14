@@ -1,0 +1,16 @@
+- id: 2026-12-13-audio-test-result
+  description: Act 2026-W50 example of a failed audio test and its saved log on the Production timeline.
+- id: 2026-12-13-live-stage-directions
+  description: Act 2026-W50 diagram of a rehearsal plan edit appearing in a call sheet.
+- id: 2026-12-13-migrating-graphql-operations
+  description: Act 2026-W50 updates for saved timeline queries, dashboards and API clients.
+- id: 2026-12-13-migrating-aside-references
+  description: Act 2026-W50 guide to converting hash references and checking automation prompts.
+- id: 2026-11-29-rehearsal-move
+  description: GraphQL query and MCP result for the rehearsal example in Act 2026-W48.
+- id: 2026-11-15-http-mcp-topology
+  description: Act 2026-W46 diagram of local and remote MCP connections to the Aside daemon.
+- id: 2026-11-15-migrating-html-artifacts
+  description: Act 2026-W46 guide to updating HTML previews for sandboxed file access and the 16 MiB file limit.
+- id: 2026-11-08-semantic-search-example
+  description: Act 2026-W45 benchmark query and the top-ranked entry about a silent finish.

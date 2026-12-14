@@ -88,14 +88,14 @@ export function writeSemanticFixture(root: string, records = 300): SemanticFixtu
     const id = `2026-06-08-${topic.slug}`;
     const entryId = `2026-06-08T09:${String(i).padStart(2, '0')}`;
     record('projects', id, topic.name, topic.overview);
-    const actionFile = record('actions', id, `Follow up: ${topic.name}`, `${topic.action}\n\nContext: #project/${id}`);
+    const actionFile = record('actions', id, `Follow up: ${topic.name}`, `${topic.action}\n\nContext: aside:/project/${id}`);
     const directory = join(root, 'notes', '2026');
     const items = indexes.get(directory) ?? []; items.push({ id: entryId, description: `Decision for ${topic.name}` }); indexes.set(directory, items);
     notes.push(`---\n\`\`\`entry\n${stringify({ created: entryId, projects: [id], actions: [id] })}\`\`\`\n\n${topic.note}`);
-    const relevance = { [`#entry/${entryId}`]: 3, [`#action/${id}`]: 2, [`#project/${id}`]: 1 };
+    const relevance = { [`aside:/entry/${entryId}`]: 3, [`aside:/action/${id}`]: 2, [`aside:/project/${id}`]: 1 };
     cases.push({ id: `${topic.slug}-paraphrase`, category: 'paraphrase', query: topic.question, regex: topic.regex, relevance });
     cases.push({ id: `${topic.slug}-exact`, category: 'exact', query: topic.name, regex: topic.name, relevance });
-    if (i === 0) { editedFile = actionFile; editedHandle = `#action/${id}`; }
+    if (i === 0) { editedFile = actionFile; editedHandle = `aside:/action/${id}`; }
   });
   for (let i = topics.length * 3; i < records; i++) {
     const [name, body] = noise[(i - topics.length * 3) % noise.length];

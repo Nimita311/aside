@@ -102,7 +102,7 @@ it('queries real fixture records, relationships and content without writable sto
   expect(result.data.artifact.content.__typename).toBe('MarkdownContent');
   expect(result.data.artifact.content.text).toContain('# A bright idea, clearly expressed');
   expect(result.data.media.attachments).toEqual([{
-    filename: 'notes.md', handle: `#artifact/${SHOWCASE_IDS.media}/notes.md`,
+    filename: 'notes.md', handle: `aside:/artifact/${SHOWCASE_IDS.media}/notes.md`,
     filePath: await realpath(join(root, 'artifacts/2026', SHOWCASE_IDS.media, 'notes.md')), error: null,
   }]);
   expect(await readFile(mediaRecord, 'utf8')).toBe(stale);
@@ -113,7 +113,7 @@ it('queries real fixture records, relationships and content without writable sto
 it('replaces a preview sidebar only in memory without writable stores or fixture file changes', async () => {
   const fixture = await loadFixture('showcase');
   const before = await snapshotFiles(fixture.root);
-  const sidebar = [{ title: 'Focus', items: [{ timeline: '#artifact/2026-10-12-recent-decisions/decisions.json' }] }];
+  const sidebar = [{ title: 'Focus', items: [{ timeline: 'aside:/artifact/2026-10-12-recent-decisions/decisions.json' }] }];
   const expectedSidebar = structuredClone(fixture.snapshot.instance.manifest.config.webapp.sidebar);
   expect(updateFixtureSidebar(fixture, sidebar, expectedSidebar)).toEqual(sidebar);
   expect(fixture.snapshot.instance.manifest.config.webapp.sidebar).toEqual(sidebar);

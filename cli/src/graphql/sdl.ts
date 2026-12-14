@@ -1,6 +1,7 @@
 
 // The executable schema is the reference for field shapes and value contracts.
 // Workflow guidance belongs in MCP resources, not another field catalog.
+import { schemaWithAliases } from './field-names.js';
 import { systemInfoSDL } from './system-info-sdl.js';
 const pageArgs = (type: string) => `
   "Maximum records on this page, from 1 to 100."
@@ -14,6 +15,11 @@ const relation = (type: string) => `
   "Filter the full collection before pagination.${type === 'Action' ? ' Projection bounds follow Query.actions.' : ''}"
   where: ${type}Where
   ${pageArgs(type)}
+`;
+const entryRelation = (type: string) => `
+  "Require this relationship. Omit for either kind. Each matching pair appears once with all its relationships."
+  relationship: EntryRelationshipKind
+  ${relation(type)}
 `;
 const dates = (field: string) => `
   "Inclusive lower bound on the authored ${field} date; records without it do not match."
@@ -42,17 +48,21 @@ const associationIds = (field: string, what: string) => `
   "Match any of these ${what} IDs; omit for no restriction, [] for no ${what} association."
   ${field}Ids: [ID!]
 `;
+const refInput = `
+  "Optional label for linking to this record within the same mutation field."
+  ref: String
+`;
 const bodyInput = (updating = false) => `
   "${updating ? 'Replace' : 'Initial'} Markdown body. Exclusive with bodyFile; omit both to ${updating ? 'preserve it' : 'use an empty body'}. Empty text clears it; null is not accepted."
   body: String
   "Absolute path to a readable regular UTF-8 file on this server. Its entire text supplies the body, without parsing metadata. Exclusive with body."
   bodyFile: String
 `;
-const contentInput = (updating = false) => `
-  "${updating ? 'Replace the entry Markdown; omit both content fields to preserve it' : 'Entry Markdown in the user\'s voice; provide exactly one of content or contentFile'}. Empty text is allowed; null is not accepted."
-  content: String
-  "Absolute path to a readable regular UTF-8 file on this server. Its entire text supplies the entry, without parsing metadata. Exclusive with content."
-  contentFile: String
+const entryBodyInput = (updating = false) => `
+  "${updating ? 'Replace the entry Markdown. Omit both body fields to preserve it' : 'Entry Markdown in the user\'s voice. Provide exactly one of body or bodyFile'}. Empty text is allowed. Null is rejected."
+  body: String
+  "Absolute path to a readable regular UTF-8 file on this server. Its entire text supplies the entry without parsing metadata. Exclusive with body."
+  bodyFile: String
 `;
 const descriptionInput = (required = false) => `
   "One-line index summary in the user's voice. ${required ? 'Required for discovery and scanning.' : 'Omit to preserve; null is not accepted.'}"
@@ -78,7 +88,7 @@ const scheduling = (mode: 'stored' | 'create' | 'update') => {
     duration: String
     "IANA zone qualifying a timed scheduled value, such as America/Los_Angeles; absent means floating time. All-day dates ignore it.${provided('Only set when the user specified a zone.')}${clear('Null restores floating time.')}"
     timezone: String
-    "Complete bare #location/? handle with geo, postal, or both; Markdown labels are not accepted. ${mode === 'update' ? 'Omit to preserve; null removes the value, including an inherited location when materializing an occurrence.' : mode === 'create' ? 'Omit when absent; null is not accepted. Templates supply their location to unsaved occurrences.' : 'Unsaved occurrences inherit the template location; saved occurrences retain their own value.'}"
+    "Complete bare aside:/location/? URL with geo, postal, or both; Markdown labels are not accepted. ${mode === 'update' ? 'Omit to preserve; null removes the value, including an inherited location when materializing an occurrence.' : mode === 'create' ? 'Omit when absent; null is not accepted. Templates supply their location to unsaved occurrences.' : 'Unsaved occurrences inherit the template location; saved occurrences retain their own value.'}"
     location: String
   `;
 };
@@ -89,7 +99,7 @@ const automationsInput = (updating = false) => `
 const recordIdentity = (action = false) => `
   "Record ID without a handle prefix. Entry IDs are created timestamps; other saved IDs are date-prefixed slugs.${action ? ' Exact projected occurrence IDs also work with action and updateAction independently of list projection bounds.' : ''}"
   id: ID!
-  "${action ? 'Saved actions have a canonical #action/id reference for Markdown. A projected occurrence has a transient reference; edit it before linking durably and use the returned saved action handle.' : 'Canonical #kind/id reference for use in Markdown.'}"
+  "${action ? 'Source-relative Aside URL for Markdown. Projected occurrences use the original occurrence identity.' : 'Source-relative Aside URL for use in Markdown.'}"
   handle: String!
   "One-line index summary; null when the index has no description."
   description: String
@@ -97,6 +107,10 @@ const recordIdentity = (action = false) => `
   filePath: String${action ? '' : '!'}
 `;
 const referenceFields = `
+  "One explicitly named region of this record’s Markdown, or null when absent or ambiguous."
+  region("Exact data-region ID within this record." id: ID!): Region
+  "Valid regions declared in this record’s Markdown, in source order."
+  regions: [Region!]!
   "Existing records directly referenced by the authored Markdown. Missing targets are omitted and diagnosed; external links, code, and self references are excluded."
   links("Nonnegative targets to skip." offset: Int = 0, "Maximum targets, 1 through 100." limit: Int = 20): LinkPage!
   "Existing indexed attachments directly referenced by the authored Markdown. Files never originate links; their bytes are not scanned."
@@ -114,7 +128,7 @@ const deletionFields = `
   "Canonical handle of the record being checked or deleted."
   handle: String!
   "Incoming references grouped by source, field, and exact target, including owned attachments."
-  backlinks("Nonnegative references to skip." offset: Int = 0, "Maximum references, 1 through 100." limit: Int = 20): ManagedBacklinkPage!
+  managedBacklinks("Nonnegative references to skip." offset: Int = 0, "Maximum references, 1 through 100." limit: Int = 20): ManagedBacklinkPage!
   "Available tools for editing the reported references."
   recovery: String
 `;
@@ -126,13 +140,13 @@ const recurrenceFields = `
   "IANA zone for a timed start; omit for floating time. All-day starts have no zone."
   timezone: String
 `;
-const attachmentsInput = `
+const attachmentsInput = (field = 'attachments') => `
   "Import files as attachments, copying and preserving each source. Adds or replaces only named files; omission or [] preserves existing attachments. HTML imports grant scripts read-only access to records across the selected instance when previewed; scripts can send that data externally."
-  attachments: [ArtifactAttachmentInput!]
+  ${field}: [ArtifactAttachmentInput!]
 `;
 
-export function graphQLSDL(): string {
-  return `
+export function graphQLDocument() {
+  return schemaWithAliases(`
     "Aside records and instance operations. Query root records belong to the selected instance."
     schema { query: Query mutation: Mutation }
 
@@ -148,8 +162,8 @@ export function graphQLSDL(): string {
     }
     "One selectable automation model, including its exact selection name."
     type ModelOption {
-      "Use this exact string as run.model in an automation."
-      name: String!
+      "Use this exact string as execution.model in an automation."
+      selector: String!
       "Human-readable catalog label."
       label: String!
       "True for a vendor-discovered built-in selection; false for an instance-defined named selection."
@@ -157,7 +171,7 @@ export function graphQLSDL(): string {
       "Built-in runtime, when applicable."
       engine: String
       "Exact vendor model identifier, when applicable."
-      model: String
+      vendorModelId: String
       "Confidence in the most recent discovery."
       availability: ModelAvailability!
       "Explanation of uncertain availability, when present."
@@ -183,28 +197,28 @@ export function graphQLSDL(): string {
       "One-time ISO timestamp with Z or an explicit offset."
       at: String
     }
-    "Exactly one execution form: script with optional args, or model with prompt. Omit unused fields; null and incompatible fields are rejected before writes."
+    "Exactly one execution form: command with optional args, or model with instructionArtifact. Omit unused fields; null and incompatible fields are rejected before writes."
     input AutomationRunInput {
       "Executable path or PATH command, launched without a shell in the configured execution cwd."
-      script: String
-      "Literal arguments for script; no shell expansion."
+      command: String
+      "Literal arguments for command; no shell expansion."
       args: [String!]
-      "Selectable model name from this instance's execution.models catalog; requires prompt. Newly supplied choices are validated in this owner's instance."
+      "Selectable model name from this instance's execution.models catalog; requires instructionArtifact. Newly supplied choices are validated in this owner's instance."
       model: String
-      "Artifact the agent reads for instructions; link its exact ID or create it inline. The launched prompt contains its handle, without copying its contents."
-      prompt: ArtifactLinkInput
+      "Link the instruction artifact by ID or create it inline. Aside includes its URL and current primary text in the launch prompt."
+      instructionArtifact: ArtifactLinkInput
     }
     "Agent execution configuration; model choices and artifact creation follow automation authoring."
     input AgentRunInput {
       "Selectable model name from this instance's execution.models catalog."
       model: String!
       "Artifact with readable primary instructions; link its exact ID or create inline."
-      prompt: ArtifactLinkInput!
+      instructionArtifact: ArtifactLinkInput!
     }
-    "Prompt-only automation defined on an action, called delegation. The action supplies scheduling; timeout defaults to PT30M. Scripts are unsupported."
+    "Action delegation uses an agent and inherits scheduling from the action. Timeout defaults to PT30M. Commands are unsupported."
     input DelegationInput {
       "Agent and artifact supplying instructions."
-      run: AgentRunInput!
+      execution: AgentRunInput!
       "Positive fixed ISO duration, up to 2147483647ms; omit for PT30M. Null is not accepted."
       timeout: String
     }
@@ -215,29 +229,33 @@ export function graphQLSDL(): string {
       "When to execute."
       schedule: AutomationScheduleInput!
       "What to execute."
-      run: AutomationRunInput!
+      execution: AutomationRunInput!
       "Whether to schedule runs; defaults to true."
       enabled: Boolean
       "Positive fixed ISO duration; defaults to PT30M and must not exceed 2147483647 milliseconds."
       timeout: String
       "Concurrent occurrence policy; defaults to LATEST."
       overlap: AutomationOverlap
+      "Distinct project IDs to tag on one timeline entry for each failure or nonempty result. Omit or pass [] to disable."
+      resultProjectIds: [ID!]
     }
 
-    "Patch fields on an existing named job. Omitted fields preserve saved values, including unavailable models. Null removes optional fields and restores defaults. schedule and run themselves cannot be null; their supplied nested fields are merged, and the resulting job must have a valid schedule and execution form."
+    "Patch fields on an existing named job. Omitted fields preserve saved values, including unavailable models. Null removes optional fields and restores defaults. schedule and execution cannot be null; their supplied nested fields are merged, and the resulting job must have a valid schedule and execution form."
     input UpdateAutomationInput {
       "Exact existing nonblank job name; use upsert to create a new job."
       name: String!
       "Merge only supplied schedule fields; omit to preserve. Cannot be null."
       schedule: AutomationSchedulePatchInput
       "Merge only supplied execution fields; omit to preserve. Cannot be null."
-      run: AutomationRunPatchInput
+      execution: AutomationRunPatchInput
       "Set scheduling eligibility; null removes the override and restores true."
       enabled: Boolean
       "Set a positive fixed ISO duration; null restores PT30M."
       timeout: String
       "Set concurrent occurrence policy; null restores LATEST."
       overlap: AutomationOverlap
+      "Replace the list of project IDs for timeline results. Omit to preserve, or pass [] or null to disable."
+      resultProjectIds: [ID!]
     }
     "Merge supplied fields into the existing schedule. Omission preserves; null removes a field. To switch forms, explicitly null the old form's incompatible fields and supply the new ones. The merged result must contain exactly one of cron, rrule with dtstart, or at."
     input AutomationSchedulePatchInput {
@@ -252,16 +270,16 @@ export function graphQLSDL(): string {
       "One-time ISO timestamp with Z or an explicit offset; null removes it when changing schedule form."
       at: String
     }
-    "Merge supplied fields into the existing execution definition. Omission preserves; null removes a field. To switch script/model execution, explicitly null incompatible fields and provide the new required fields. Only explicitly supplied model choices must be selectable; an omitted saved model is preserved."
+    "Merge supplied fields into the existing execution definition. Omission preserves; null removes a field. To switch between command and model execution, explicitly null incompatible fields and provide the new required fields. Only explicitly supplied model choices must be selectable; an omitted saved model is preserved."
     input AutomationRunPatchInput {
       "Executable path or PATH command; null removes it when switching to model execution."
-      script: String
-      "Literal script arguments; null removes them."
+      command: String
+      "Literal command arguments; null removes them."
       args: [String!]
-      "New selectable model name; omit to preserve an unavailable saved choice; null removes it when switching to scripts."
+      "New selectable model name; omit to preserve an unavailable saved choice; null removes it when switching to commands."
       model: String
-      "Link or create the artifact supplying instructions; null removes it when switching to script execution."
-      prompt: ArtifactLinkInput
+      "Link or create the artifact supplying instructions; null removes it when switching to command execution."
+      instructionArtifact: ArtifactLinkInput
     }
 
     "Changes to individual named automation declarations. Patches merge fields on existing jobs; upserts replace complete definitions; remove deletes jobs. Names must be nonblank and unique within each list, and occur in only one operation. Edited declarations are validated; unrelated jobs remain intact."
@@ -331,37 +349,41 @@ export function graphQLSDL(): string {
       "One-time ISO instant."
       at: String
     }
-    "Persisted execution fields. Either script with optional args, or model with prompt."
+    "Persisted execution fields. Either command with optional args, or model with instructionArtifact."
     type AutomationRunDefinition {
       "Executable path or PATH command."
-      script: String
-      "Literal script arguments."
+      command: String
+      "Literal command arguments."
       args: [String!]
       "Stored model selection name; may no longer be selectable."
       model: String
-      "Existing artifact the agent reads for instructions. Null with diagnostics for a missing target. Stored prompts are direct primary artifact handles; contents are not copied into the launched prompt."
-      prompt: Artifact
+      "Current instruction artifact. A missing target returns null with diagnostics. See AutomationRun.launchedPrompt for the instructions sent to a particular run."
+      instructionArtifact: Artifact
     }
     "One named declaration on its enclosing instance, project, or action. An action delegation has the name delegation. Invalid saved declarations have null configuration fields and source diagnostics. Observations are null when unavailable."
     type Automation {
+      "Source-relative Aside URL for the declaration or action delegation."
+      handle: String!
       "Exact name, unique within this owner."
       name: String!
       "Persisted schedule; null if invalid or derived from an owning action."
       schedule: AutomationSchedule
       "Persisted execution definition; null if invalid."
-      run: AutomationRunDefinition
+      execution: AutomationRunDefinition
       "Defaults to true."
       enabled: Boolean
       "Defaults to PT30M."
       timeout: String
       "Defaults to LATEST."
       overlap: AutomationOverlap
+      "Project IDs tagged on timeline results. Empty when disabled and null for invalid declarations or action delegations."
+      resultProjectIds: [ID!]
       "Next observed deadline as a UTC timestamp; null when none is armed or inspection is unavailable."
-      next: String
+      nextRunAt: String
       "Whether an execution is active; null when observation is unavailable."
       running: Boolean
       "Retained runs for this owner and job, newest first."
-      log("Retained execution filters." where: AutomationRunWhere, "Nonnegative runs to skip." offset: Int = 0, "Maximum runs, 1 through 100." limit: Int = 20): AutomationRunPage!
+      runs("Retained execution filters." where: AutomationRunWhere, "Nonnegative runs to skip." offset: Int = 0, "Maximum runs, 1 through 100." limit: Int = 20): AutomationRunPage!
     }
     "Named declarations in name order."
     type AutomationPage {
@@ -387,6 +409,8 @@ export function graphQLSDL(): string {
     }
     "Retained execution details. Model choices and definitions can differ from the current declaration."
     type AutomationRun {
+      "Source-relative Aside URL for this retained execution."
+      handle: String!
       "Exact retained run ID."
       id: ID!
       "Job name at launch."
@@ -400,21 +424,25 @@ export function graphQLSDL(): string {
       "Observed process outcome. UNOBSERVED means a previous daemon did not record a final outcome."
       status: AutomationRunStatus!
       "Scheduled occurrence, or forced dispatch time, as a UTC timestamp."
-      occurrence: String!
+      scheduledFor: String!
       "Observed dispatch start as a UTC timestamp."
-      started: String!
+      startedAt: String!
       "Observed completion as a UTC timestamp, when recorded."
-      finished: String
+      finishedAt: String
       "Dispatch lateness in milliseconds."
       latenessMs: Float!
       "Failure details, when present."
       error: String
       "Why a successful action automation could not mark its action done; null when completion succeeded or does not apply."
       completionError: String
+      "ID of the timeline entry saved for this run, if any."
+      resultEntryId: ID
+      "Why the timeline result could not be saved, independent of the process outcome."
+      resultError: String
       "Resolved execution working directory at launch."
       cwd: String
-      "Actual launched wrapper for an agent job: execution context, owning instance, optional Project/Action handle, automation name for instance/project jobs, and a pointer to the user's instruction artifact. Does not include artifact contents."
-      prompt: String
+      "Exact agent prompt captured at launch, including the automation or delegation URL, instruction artifact URL and inline instructions."
+      launchedPrompt: String
       "Model selection name at launch; may no longer be selectable."
       model: String
       "Executable used at launch, when recorded."
@@ -525,7 +553,7 @@ export function graphQLSDL(): string {
     input RecurrenceScheduleInput { ${recurrenceFields} }
     "Immutable recurrence identity and whether this occurrence has been saved."
     type Occurrence {
-      "Existing recurrence template action; null with a consistency diagnostic when the saved target is missing or is not a valid template. Use template.id with UpdateOccurrenceInput.template or OccurrenceWhere.template."
+      "Existing recurrence template action; null with a consistency diagnostic when the saved target is missing or is not a valid template. Use template.id as templateId when filtering or updating an occurrence."
       template: Action
       "Original date for all-day, wall minute for floating time, or exact UTC instant for zoned recurrence. Copy without recomputing."
       original: String!
@@ -534,7 +562,7 @@ export function graphQLSDL(): string {
       """
       True for an unsaved occurrence computed from its template's recurrence. Lists use the projection bounds described on Query.actions; exact IDs resolve independently. Its values and context derive from the current template; created is null and reading it never creates a saved action.
       False for a saved occurrence, regardless of its scheduled time or whether it is unresolved, completed, or cancelled. Use Action.status for lifecycle state.
-      A successful edit through updateAction or updateOccurrence saves the occurrence and returns projected: false with a saved ID and handle, preserving its template/original identity. Projected IDs and handles are transient; use the returned saved handle for durable links. Copy template.id/original for identity-based edits rather than deriving them from scheduled.
+      A successful edit through updateAction or updateOccurrence saves the occurrence and returns projected: false with a saved ID and handle, preserving its template/original identity. Projected IDs are transient. The URL by original occurrence remains usable after saving. Copy template.id/original for identity-based edits rather than deriving them from scheduled.
       This field is computed, never stored or accepted as an edit input. Ordinary actions and templates have Action.occurrence: null.
       """
       projected: Boolean!
@@ -545,7 +573,7 @@ export function graphQLSDL(): string {
       backlinks("Nonnegative sources to skip." offset: Int = 0, "Maximum sources, 1 through 100." limit: Int = 20): LinkPage!
       "Exact indexed filename."
       filename: String!
-      "Canonical attachment handle when valid."
+      "Source-relative Aside attachment URL when valid."
       handle: String
       "Validated absolute regular-file path on this server; null when retrieval fails."
       filePath: String
@@ -559,16 +587,16 @@ export function graphQLSDL(): string {
       "Complete artifact Markdown, preserving its parsed text."
       text: String!
     }
-    "Authored relationship direction relative to the enclosing project."
+    "Exact link classification relative to the enclosing project."
     enum ProjectRelationDirection {
-      "This project declares a link to the other project."
+      "Only this project declares the link."
       OUTGOING
-      "The other project declares a link to this project."
+      "Only the other project declares the link."
       INCOMING
       "Both projects declare links to each other."
       BIDIRECTIONAL
     }
-    "One related project, combining reciprocal declarations. Missing targets are omitted and reported by validation."
+    "One related project, combining reciprocal declarations. Links can form cycles. Missing targets are omitted and reported by validation."
     type ProjectRelation {
       "Existing related project."
       project: Project!
@@ -590,14 +618,34 @@ export function graphQLSDL(): string {
       "Matching relationships before pagination."
       totalCount: Int!
     }
+    "How the author marked the extent of a Markdown region."
+    enum RegionKind {
+      "The contents of a div, excluding the enclosing tags."
+      BLOCK
+      "A heading and its content up to the next heading of equal or higher rank."
+      SECTION
+    }
+    "A reusable portion of a record’s Markdown declared with data-region."
+    type Region {
+      "Unique identifier within the source record."
+      id: ID!
+      "Source-relative Aside URL for linking or embedding this region."
+      handle: String!
+      "Whether a div or heading defines the region."
+      kind: RegionKind!
+      "Source Markdown without expanding embedded regions."
+      body: String!
+    }
     "A first-class record that can originate or receive content links. Select shared fields directly and use concrete fragments for entity-specific fields."
     interface LinkTarget {
       "Exact record ID."
       id: ID!
-      "Canonical record handle; projected actions have transient handles."
+      "Source-relative Aside URL; unsaved actions resolve by original occurrence identity."
       handle: String!
+      "Complete Markdown body, including an empty body for file-only artifacts."
+      body: String!
       "Creation timestamp; null for an unsaved action occurrence."
-      created: String
+      createdAt: String
       "One-line index summary; null when unavailable."
       description: String
       "Absolute saved record path; null for unsaved action projections."
@@ -627,18 +675,56 @@ export function graphQLSDL(): string {
       totalCount: Int!
     }
 
+    "How an entry relates to a project or action. Both kinds can apply to the same pair."
+    enum EntryRelationshipKind {
+      "The entry explicitly tags the record in its metadata."
+      TAGGED
+      "The entry body contains a local Aside URL pointing directly to the project or action."
+      MENTIONED
+    }
+    ${['Entry', 'Project', 'Action'].map(type => {
+      const name = type === 'Entry' ? 'EntryRelationship' : `Entry${type}Relationship`;
+      return `
+      "One related ${type.toLowerCase()} and all the reasons it matched."
+      type ${name} {
+        "The related record."
+        ${type.toLowerCase()}: ${type}!
+        "All applicable kinds, TAGGED before MENTIONED, even when filtering by one kind."
+        relationships: [EntryRelationshipKind!]!
+      }
+      "Distinct related ${type === 'Entry' ? 'entries' : type.toLowerCase() + 's'} after relationship and record filtering."
+      type ${name}Page {
+        "Matching relationships on this page."
+        nodes: [${name}!]!
+        "Matching records before pagination."
+        totalCount: Int!
+        "Matching records skipped."
+        offset: Int!
+        "Number of records on this page."
+        count: Int!
+      }
+      "Predicates over related records before pagination. Both predicates use the same relationship restriction."
+      input ${name}Filter {
+        "Restrict to this kind. Alone, require at least one such relationship. Omit for either kind."
+        relationship: EntryRelationshipKind
+        "Require a matching related record. An empty predicate matches any record."
+        some: ${type}Where
+        "Require no matching related record. Fails when diagnostics prevent confirming absence."
+        none: ${type}Where
+      }`;
+    }).join('\n')}
     "A timestamped Markdown entry providing context for linked projects and actions."
     type Entry implements LinkTarget {
       ${referenceFields}
       ${recordIdentity()}
       "Creation timestamp and exact entry ID."
-      created: String!
+      createdAt: String!
       "Complete entry Markdown."
-      content: String!
-      "Projects explicitly tagged in entry metadata."
-      projects(${relation('Project')}): ProjectPage!
-      "Actions explicitly tagged in entry metadata."
-      actions(${relation('Action')}): ActionPage!
+      body: String!
+      "Projects explicitly tagged or mentioned by this entry."
+      projects(${entryRelation('Project')}): EntryProjectRelationshipPage!
+      "Actions explicitly tagged or mentioned by this entry."
+      actions(${entryRelation('Action')}): EntryActionRelationshipPage!
       "Artifacts associated through this entry’s references to an artifact or its attachments."
       artifacts(${relation('Artifact')}): ArtifactPage!
     }
@@ -649,21 +735,21 @@ export function graphQLSDL(): string {
       "Stored named automation declarations. Closing the project pauses future runs."
       automations("Exact declaration name filter." where: AutomationWhere, "Nonnegative declarations to skip." offset: Int = 0, "Maximum declarations, 1 through 100." limit: Int = 20): AutomationPage!
       "Retained automation executions, including removed declarations; newest first."
-      automationLog("Retained execution filters." where: AutomationRunWhere, "Nonnegative runs to skip." offset: Int = 0, "Maximum runs, 1 through 100." limit: Int = 20): AutomationRunPage!
+      automationRuns("Retained execution filters." where: AutomationRunWhere, "Nonnegative runs to skip." offset: Int = 0, "Maximum runs, 1 through 100." limit: Int = 20): AutomationRunPage!
       "Display name."
       name: String!
       "Creation wall timestamp."
-      created: String!
+      createdAt: String!
       "Closure wall timestamp, or null for an open project."
-      ended: String
+      endedAt: String
       "Complete project Markdown."
       body: String!
-      "OPEN without ended, otherwise CLOSED."
+      "OPEN when endedAt is null, otherwise CLOSED."
       status: ProjectStatus!
       "Actions associated through shared entry tags and live recurrence-template inheritance."
       actions(${relation('Action')}): ActionPage!
       "Entries tagged with or referencing this project."
-      entries(${relation('Entry')}): EntryPage!
+      entries(${entryRelation('Entry')}): EntryRelationshipPage!
       "Artifacts associated through entry tags or project-body references."
       artifacts(${relation('Artifact')}): ArtifactPage!
       "Distinct related projects with direction and both authored descriptions."
@@ -672,7 +758,7 @@ export function graphQLSDL(): string {
     "A unit of work, a recurrence template, or an occurrence. Unsaved occurrences are computed within the Query.actions projection bounds."
     type Action implements LinkTarget {
       "Retained delegation runs, including after the declaration is cleared; templates include all occurrence runs."
-      delegationLog("Filters applied before pagination." where: AutomationRunWhere, "Nonnegative matching runs to skip." offset: Int = 0, "Maximum runs, 1 through 100." limit: Int = 20): AutomationRunPage!
+      delegationRuns("Filters applied before pagination." where: AutomationRunWhere, "Nonnegative matching runs to skip." offset: Int = 0, "Maximum runs, 1 through 100." limit: Int = 20): AutomationRunPage!
       "Prompt-only automation defined on this action, called delegation and inherited by unsaved projections. Invalid saved declarations return null with diagnostics."
       delegation: Automation
       ${referenceFields}
@@ -684,7 +770,7 @@ export function graphQLSDL(): string {
       "Display name and Calendar event title."
       name: String!
       "Creation wall timestamp; null for an unsaved occurrence."
-      created: String
+      createdAt: String
       ${scheduling('stored')}
       "Complete action Markdown."
       body: String!
@@ -693,7 +779,7 @@ export function graphQLSDL(): string {
       "Projects associated through entries, including live template inheritance for occurrences."
       projects(${relation('Project')}): ProjectPage!
       "Entries tagged with or referencing this action."
-      entries(${relation('Entry')}): EntryPage!
+      entries(${entryRelation('Entry')}): EntryRelationshipPage!
       "Artifacts associated through entry tags or action-body references. Unsaved projections inherit their template's contextual artifacts without adding persistent backlinks."
       artifacts(${relation('Artifact')}): ArtifactPage!
     }
@@ -704,9 +790,11 @@ export function graphQLSDL(): string {
       "Display name."
       name: String!
       "Creation wall timestamp."
-      created: String!
+      createdAt: String!
+      "Complete artifact Markdown, even when a file supplies the primary content."
+      body: String!
       "Primary content: a nonblank body returns MarkdownContent; a blank body with exactly one indexed attachment returns Attachment. Otherwise null means there is no single primary content. File bytes are not included. Author or clear Markdown with CreateArtifactInput.body or UpdateArtifactInput.body."
-      content: ArtifactContent
+      primaryContent: ArtifactContent
       "Indexed attachments with validated retrieval paths or errors; no file bytes."
       attachments: [Attachment!]!
       "Projects associated through tagged entries or project-body references."
@@ -743,43 +831,54 @@ export function graphQLSDL(): string {
       "Inclusive native entry timestamp upper bound. A calendar date includes its entire day."
       createdTo: String
       "Exact project ID referenced by entry metadata or bounded Markdown links and mentions."
-      project: ID
+      projectId: ID
       "Exact action ID referenced by entry metadata or bounded Markdown links and mentions."
-      action: ID
+      actionId: ID
       "One case-insensitive literal phrase matched against entry ID, index description, and Markdown. Whitespace around the phrase is ignored; this is not a regular expression."
-      search: String
+      contains: String
     }
     "Entry filters. Siblings are ANDed; null optional filters are omitted."
     input EntryWhere {
       ${commonWhere('Entry')}
       ${associationIds('project', 'explicitly tagged project')}
       ${associationIds('action', 'explicitly tagged action')}
-      "Filter through explicit project tags."
-      projects: ProjectRelationFilter
-      "Filter through explicit action tags."
-      actions: ActionRelationFilter
+      "Filter through projects explicitly tagged or mentioned by this entry."
+      projects: EntryProjectRelationshipFilter
+      "Filter through actions explicitly tagged or mentioned by this entry."
+      actions: EntryActionRelationshipFilter
       "Filter through directly referenced artifacts."
       artifacts: ArtifactRelationFilter
       "Native project/action focus and literal quick search, including inline references and entry IDs."
       browse: EntryBrowseWhere
       ${booleanWhere('Entry')}
     }
+    "Predicates over linked projects. Both predicates use the same direction restriction before pagination."
+    input RelatedProjectFilter {
+      "Match any listed direction exactly. Omit for all, [] for none. Alone, require at least one matching link."
+      direction: [ProjectRelationDirection!]
+      "Require a matching linked project. An empty predicate matches any project."
+      some: ProjectWhere
+      "Require no matching linked project. Fails when record diagnostics prevent confirming absence."
+      none: ProjectWhere
+    }
     "Project filters. Siblings are ANDed; null optional filters are omitted."
     input ProjectWhere {
       ${commonWhere('Project')}
       ${dates('ended')}
-      "Derived open or closed state."
-      status: ProjectStatus
-      "Match any existing outgoing linked project ID; [] means no existing outgoing links. Reverse links are excluded."
-      relatedTo: [ID!]
+      "Match any listed project state. [] matches nothing."
+      status: [ProjectStatus!]
+      "Match any existing project this project links to, including reciprocal links. [] means no outgoing links to existing projects."
+      outgoingProjectIds: [ID!]
+      "Match any existing project linking to this project, including reciprocal links. [] means no incoming links from existing projects."
+      incomingProjectIds: [ID!]
       "Filter through associated actions."
       actions: ActionRelationFilter
       "Filter through tagged or referencing entries."
-      entries: EntryRelationFilter
+      entries: EntryRelationshipFilter
       "Filter through associated artifacts."
       artifacts: ArtifactRelationFilter
       "Filter through declared and reverse project links."
-      relatedProjects: ProjectRelationFilter
+      relatedProjects: RelatedProjectFilter
       ${booleanWhere('Project')}
     }
     "Match recurrence occurrences; ordinary actions and templates do not match even an empty predicate. Sibling fields are ANDed."
@@ -787,8 +886,8 @@ export function graphQLSDL(): string {
       "True selects projections; false selects saved occurrences. Omit for either."
       projected: Boolean
       "Exact recurrence template action ID."
-      template: ID
-      "Exact Action.occurrence.original value: all-day date, floating wall minute, or UTC instant. Sibling template and projected predicates are ANDed."
+      templateId: ID
+      "Exact Action.occurrence.original value: all-day date, floating wall minute, or UTC instant. Sibling templateId and projected predicates are ANDed."
       original: String
     }
     "Action filters applied to saved actions, templates, and projected occurrences before pagination."
@@ -806,7 +905,7 @@ export function graphQLSDL(): string {
       "Filter through associated projects, including live template inheritance."
       projects: ProjectRelationFilter
       "Filter through tagged or referencing entries."
-      entries: EntryRelationFilter
+      entries: EntryRelationshipFilter
       "Filter through associated artifacts."
       artifacts: ArtifactRelationFilter
       ${booleanWhere('Action')}
@@ -1031,7 +1130,7 @@ export function graphQLSDL(): string {
       "Kind of the record or instance that authored the reference."
       sourceKind: ManagedBacklinkSourceKind!
       "Handle of the source that authored the reference."
-      handle: String!
+      sourceHandle: String!
       "Absolute server path of the source file."
       filePath: String!
       "Authored field containing the reference."
@@ -1042,7 +1141,7 @@ export function graphQLSDL(): string {
     "A page of managed incoming references."
     type ManagedBacklinkPage {
       "Canonical handle used to inspect incoming references."
-      handle: String!
+      targetHandle: String!
       "Whether all relevant source could be checked."
       complete: Boolean!
       "Why the reference observation is incomplete, or null when complete."
@@ -1105,7 +1204,7 @@ export function graphQLSDL(): string {
       "Number of globally ordered records skipped."
       offset: Int!
       "Unique records in the selected global order, after pagination."
-      hits: [SearchHit!]!
+      nodes: [SearchHit!]!
     }
     "One saved record in the unified search page."
     type SearchHit {
@@ -1138,13 +1237,13 @@ export function graphQLSDL(): string {
       "This MCP session's selected instance, including its identity, settings, and instructions, or null when none. Metadata-only reads do not load records, start scheduling, or change selection."
       activeInstance: Instance
       "One saved entry by its exact timestamp ID, or null if absent."
-      entry("Exact ID, without #entry/." id: ID!): Entry
+      entry("Exact ID, as a bare ID." id: ID!): Entry
       "One saved project by exact ID, or null if absent."
-      project("Exact ID, without #project/." id: ID!): Project
+      project("Exact ID, as a bare ID." id: ID!): Project
       "One saved action or exact projected occurrence, independent of list projection bounds, or null if absent."
-      action("Exact saved or projected action ID, without #action/. A saved occurrence resolves by its projected identity too." id: ID!): Action
+      action("Exact saved or projected action ID, as a bare ID. A saved occurrence resolves by its projected identity too." id: ID!): Action
       "One saved artifact by exact ID, or null if absent."
-      artifact("Exact ID, without #artifact/." id: ID!): Artifact
+      artifact("Exact ID, as a bare ID." id: ID!): Artifact
       "Saved entries in the active instance."
       entries(${relation('Entry')}): EntryPage!
       "Saved projects in the active instance."
@@ -1162,7 +1261,7 @@ export function graphQLSDL(): string {
       "Read another page of a previously prepared preview. Generate a new preview if the plan has expired."
       bulkMarkdownEditPreview("Plan ID returned by Query.previewBulkMarkdownEdit." planId: ID!): BulkMarkdownEditPreview
       "List managed incoming references to a saved record or attachment in the selected instance. Returns null when the target is confirmed absent."
-      backlinks(
+      managedBacklinks(
         "Exact record or attachment handle."
         handle: String!
         "For an artifact record handle, include incoming references to its attachments."
@@ -1203,13 +1302,13 @@ export function graphQLSDL(): string {
       "Named automation declarations authored on this instance."
       automations("Exact declaration name filter." where: AutomationWhere, "Nonnegative declarations to skip." offset: Int = 0, "Maximum declarations, 1 through 100." limit: Int = 20): AutomationPage!
       "Retained automation executions, including removed declarations; newest first."
-      automationLog("Retained execution filters." where: AutomationRunWhere, "Nonnegative runs to skip." offset: Int = 0, "Maximum runs, 1 through 100." limit: Int = 20): AutomationRunPage!
+      automationRuns("Retained execution filters." where: AutomationRunWhere, "Nonnegative runs to skip." offset: Int = 0, "Maximum runs, 1 through 100." limit: Int = 20): AutomationRunPage!
       "Execution configuration and selectable models for this instance."
       execution: Execution!
       "Per-instance instructions authored by the user. Read when entering the instance. Set at creation or replace with UpdateInstanceInput.body or bodyFile."
       body: String!
       "Included by startup discovery, .aside configuration, or --dir; selection does not change membership."
-      workspace: Boolean!
+      inWorkspace: Boolean!
       "Run file format, consistency, and relationship checks without changing selection. Results are reused within the request."
       validation: InstanceValidation!
       "This instance's observed Calendar sync states and issues. Does not request authorization; global integration status is systemInfo.calendar."
@@ -1227,7 +1326,7 @@ export function graphQLSDL(): string {
     "One validation check."
     type ValidationCheck {
       "Check name."
-      name: String!
+      label: String!
       "Whether this check passed."
       passed: Boolean!
       "Findings or recovery details."
@@ -1245,29 +1344,31 @@ export function graphQLSDL(): string {
     }
     "Target shared by show and showUrl: an optional entry source and timeline filter plus at most one entry, asset, artifact, or detail view. Empty input selects the active instance timeline. Local show opens the host browser; HTTP MCP returns a public URL for the client to open."
     input ShowInput {
-      "Exact indexed artifact attachment handle defining the timeline, including filename; for example #artifact/2026-10-12-review/decisions.json. Composes with project/action and content targets, which retain it as return context."
-      source: String
+      "Source-relative Aside URL in the active instance. Exclusive with typed target fields; may be combined with timelineSourceUrl and contains."
+      handle: String
+      "Exact indexed artifact attachment URL defining the timeline, including filename; for example aside:/artifact/2026-10-12-review/decisions.json. Composes with project/action and content targets, which retain it as return context."
+      timelineSourceUrl: String
       "Case-insensitive literal phrase within the entry timeline, composed with its source and project/action focus."
-      search: String
-      "Project timeline filter; exclusive with action."
-      project: ID
-      "Action timeline filter; exclusive with project."
-      action: ID
-      "Scroll to this entry; exclusive with asset, artifact, and detail."
-      entry: ID
-      "Open an instance-root-relative asset path, as linked in entry content; exclusive with entry, artifact, and detail."
-      asset: String
-      "Open this artifact's current content; exclusive with entry, asset, and detail."
-      artifact: ID
-      "Open the complete project or action record; requires that filter, and excludes entry, asset, and artifact."
+      contains: String
+      "Project timeline filter. Exclusive with actionId."
+      projectId: ID
+      "Action timeline filter. Exclusive with projectId."
+      actionId: ID
+      "Scroll to this entry. Exclusive with assetPath, artifactId, and detail."
+      entryId: ID
+      "Open an asset relative to the instance root. Exclusive with entryId, artifactId, and detail."
+      assetPath: String
+      "Open this artifact's current content. Exclusive with entryId, assetPath, and detail."
+      artifactId: ID
+      "Open the complete record for projectId or actionId. Exclusive with entryId, assetPath, and artifactId."
       detail: Boolean
-      "Exact supporting attachment filename; requires artifact."
+      "Exact supporting attachment filename; requires artifactId."
       filename: String
     }
     "Navigation outcome and the requested view URL."
     type ShowPayload {
       "URL for the requested view, using the request origin for HTTP MCP."
-      url: String!
+      browserUrl: String!
       "Host browser opening or a URL returned for the client."
       outcome: ShowOutcome!
       ${mutationError}
@@ -1338,12 +1439,12 @@ export function graphQLSDL(): string {
       "Process termination signal, when available."
       signal: String
       "Authorization observed with this diagnostic."
-      auth: CalendarAuthorization
+      authorization: CalendarAuthorization
     }
     "Current Calendar synchronization state for one action."
     type CalendarActionState {
       "Saved action ID."
-      id: ID!
+      actionId: ID!
       "Observed sync state."
       status: CalendarSyncState!
       "State explanation, when present."
@@ -1358,21 +1459,21 @@ export function graphQLSDL(): string {
     "Outstanding Calendar failure for an action."
     type CalendarFailure {
       "Affected action ID."
-      id: ID!
+      actionId: ID!
       "Failure and recovery guidance."
       diagnostic: CalendarDiagnostic!
     }
     "Calendar consistency issue affecting an action."
     type CalendarIssue {
       "Affected action ID."
-      id: ID!
+      actionId: ID!
       "Issue explanation."
       reason: String!
     }
     "Calendar change observed since the instance loaded."
     type CalendarChange {
       "Affected action ID."
-      id: ID!
+      actionId: ID!
       "Observed change summary."
       summary: String!
     }
@@ -1431,22 +1532,24 @@ export function graphQLSDL(): string {
     }
     "Declare an open-ended project relationship. For hierarchy, the higher-level project declares the link to the lower-level project."
     input RelatedProjectInput {
-      "Exact saved project ID, without #project/."
-      project: ID!
+      "ID of a saved project or one created in the same entry mutation."
+      projectId: ID!
       "Meaning of the relationship."
       description: String!
     }
     "Create a project in entry context through capture or updateEntry. Omit unused optional fields; null is not accepted."
     input CreateProjectInput {
+      ${refInput}
       ${automationsInput()}
       ${nameInput(true)}
       ${descriptionInput(true)}
       ${bodyInput()}
-      "Initial outgoing project links with their relationship descriptions."
+      "Initial outgoing project links with descriptions. Each project ID may appear only once."
       relatedProjects: [RelatedProjectInput!]
     }
     "Create an action in entry context through capture or updateEntry. Omit optional scheduling fields unless supplied by the user; null is not accepted."
     input CreateActionInput {
+      ${refInput}
       "Agent delegation; omit for no delegation. Templates supply it to projected occurrences. Null is not accepted."
       delegation: DelegationInput
       "Initial ordered nonoverlapping schedule history creates an action template with null status. [] creates a dormant template; omit for an ordinary action. Templates cannot also be scheduled. Omit unused optional fields; do not pass null."
@@ -1458,19 +1561,19 @@ export function graphQLSDL(): string {
     }
     "Exactly one non-null field: link an existing project or create one with entry context."
     input ProjectLinkInput @oneOf {
-      "Exact saved project ID, without #project/."
-      existingId: ID
+      "Exact saved project ID, as a bare ID."
+      id: ID
       "Create and link a new project."
       create: CreateProjectInput
     }
     "Exactly one non-null field: link an existing action or create one with entry context."
     input ActionLinkInput @oneOf {
-      "Exact saved action ID, without #action/."
-      existingId: ID
+      "Exact saved action ID, as a bare ID."
+      id: ID
       "Create and link a new action."
       create: CreateActionInput
     }
-    "Patch entry project tags. Omitted, null, or empty lists preserve tags. Duplicate IDs or an ID in both lists are rejected; re-adding a saved tag or removing an absent tag is harmless. Existing tag order is retained and new tags are appended."
+    "Patch entry project tags. Omitted, null, or empty add/remove lists preserve tags. Duplicate IDs or an ID in both lists are rejected. Re-adding a saved tag or removing an absent tag is harmless. Set saves the supplied order. Add retains existing order and appends new tags in the supplied order."
     input ProjectTagEditsInput {
       "Replace all project tags, linking or creating each item; [] clears. Exclusive with add/remove. Null is not accepted."
       set: [ProjectLinkInput!]
@@ -1488,7 +1591,7 @@ export function graphQLSDL(): string {
       "Remove only these exact action IDs. Missing targets can also be untagged."
       remove: [ID!]
     }
-    "Patch outgoing project relationships by project ID, preserving other links. Omitted, null, or empty lists preserve links. Duplicate IDs or an ID in both lists are rejected."
+    "Patch outgoing project relationships by project ID, preserving other links. Omitted, null, or empty upsert/remove lists preserve links. Duplicate IDs or an ID in both lists are rejected."
     input RelatedProjectEditsInput {
       "Replace all outgoing relationships; [] clears. Exclusive with upsert/remove. Null is not accepted."
       set: [RelatedProjectInput!]
@@ -1497,9 +1600,10 @@ export function graphQLSDL(): string {
       "Remove only these exact project IDs; removing an absent link is harmless."
       remove: [ID!]
     }
-    "Capture one entry and link or create its projects and actions. Provide exactly one content source."
+    "Capture one entry and link or create its projects and actions. Each tag list preserves order and rejects duplicate IDs. Provide exactly one body source."
     input CaptureInput {
-      ${contentInput()}
+      ${refInput}
+      ${entryBodyInput()}
       ${descriptionInput(true)}
       "Project tags for this entry; each item links an existing record or creates one."
       projects: [ProjectLinkInput!]
@@ -1508,7 +1612,7 @@ export function graphQLSDL(): string {
     }
     "Edit an existing entry. Omitted fields preserve values. Collection edit objects support explicit set replacement or incremental changes."
     input UpdateEntryInput {
-      ${contentInput(true)}
+      ${entryBodyInput(true)}
       ${descriptionInput()}
       "Edit project tags; omit or null preserves them."
       projects: ProjectTagEditsInput
@@ -1519,8 +1623,8 @@ export function graphQLSDL(): string {
     input UpdateProjectInput {
       ${automationsInput(true)}
       ${nameInput()}
-      "YYYY-MM-DDTHH:mm floating wall time to close the project; null reopens it. Closing pauses future project automations."
-      ended: String
+      "YYYY-MM-DDTHH:mm floating wall time to close the project. Null reopens it. Closing pauses future project automations."
+      endedAt: String
       "Edit outgoing relationships, preserving unrelated links; omit or null preserves them."
       relatedProjects: RelatedProjectEditsInput
       ${bodyInput(true)}
@@ -1616,7 +1720,7 @@ export function graphQLSDL(): string {
       "Replace the complete delegation; omit to preserve, null to clear on this saved occurrence."
       delegation: DelegationInput
       "Exact saved recurrence template Action.id, copied from Action.occurrence.template.id."
-      template: ID!
+      templateId: ID!
       "Copy Action.occurrence.original: date, floating wall minute, or exact UTC instant. Do not derive from current scheduled time."
       original: String!
       ${nameInput()}
@@ -1633,26 +1737,27 @@ export function graphQLSDL(): string {
       "Single destination filename; defaults to the source basename."
       filename: String
     }
-    "Link an existing prompt artifact by exact ID or create one inline. Exactly one non-null member is required. Model jobs require nonblank readable primary content when authoring. At launch the agent receives the artifact handle and reads its contents through Aside."
+    "Link an existing prompt artifact by exact ID or create one inline. Exactly one non-null member is required. Model jobs require readable, nonblank primary text at authoring and launch."
     input ArtifactLinkInput @oneOf {
-      "Exact existing Artifact.id, without #artifact/ or a filename."
-      existingId: ID
+      "Exact existing Artifact.id, as a bare ID."
+      id: ID
       "Create maintained prompt content in this operation; only its artifact reference is stored on the automation."
       create: CreateArtifactInput
     }
     "Create maintained content. An empty body with exactly one attachment uses that file as its content."
     input CreateArtifactInput {
+      ${refInput}
       ${nameInput(true)}
       ${descriptionInput(true)}
       ${bodyInput()}
-      ${attachmentsInput}
+      ${attachmentsInput()}
     }
     "Edit maintained content without changing its ID. Omit fields to preserve; null is not accepted."
     input UpdateArtifactInput {
       ${nameInput()}
       ${descriptionInput()}
       ${bodyInput(true)}
-      ${attachmentsInput}
+      ${attachmentsInput('upsertAttachments')}
       "Remove exact existing attachment filenames; omission or [] preserves files. Rejects dangling references and importing/removing the same filename."
       removeAttachments: [String!]
     }
@@ -1714,5 +1819,5 @@ export function graphQLSDL(): string {
         delete${type}("Exact saved ${type.toLowerCase()} ID." id: ID!): DeleteRecordPayload
       `).join('\n')}
     }
-  `;
+  `);
 }

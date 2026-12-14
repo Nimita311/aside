@@ -55,7 +55,7 @@ export function writeFixture(dir: string, size: number, options: FixtureOptions 
   for (let p = 0; p < projectCount; p++) {
     const id = projectId(p), next = projectId((p + 1) % projectCount);
     const related = p % 2 === 0 || p === 1 || p === projectCount - 1 ? [next] : [];
-    const body = `Project ${p} context.\n\nid: this is authored prose, not a record header.\n\nPlan #artifact/${artifactId(p, 1)}.${padding}`;
+    const body = `Project ${p} context.\n\nid: this is authored prose, not a record header.\n\nPlan aside:/artifact/${artifactId(p, 1)}.${padding}`;
     fixture.projects.push({ id, name: `Project ${p}`, body, description: `Work stream ${p}`, closed: p % 5 === 4, related });
     writeRecord('projects', id, {
       name: `Project ${p}`, created: '2026-01-05T09:00',
@@ -66,7 +66,7 @@ export function writeFixture(dir: string, size: number, options: FixtureOptions 
       const id = actionId(p, a), name = `${a === 0 || a === 3 ? 'Review migration' : a === 1 ? 'Schedule' : 'Archive'} ${p}-${a}`;
       const deadline = a === 0 ? '2026-06-05' : a === 1 ? '2026-06-12' : a === 2 ? '2026-06-04' : null;
       const resolution = a === 2 ? 'done' : a === 3 && p % 4 === 0 ? 'cancelled' : undefined;
-      const body = (a === 2 ? `Delivered #artifact/${artifactId(p, 1)}.` : 'Review the plan and record a decision.') + padding;
+      const body = (a === 2 ? `Delivered aside:/artifact/${artifactId(p, 1)}.` : 'Review the plan and record a decision.') + padding;
       fixture.actions.push({ id, name, body, description: `Task ${p}-${a}`, deadline, unfinished: !resolution });
       writeRecord('actions', id, { name, created: '2026-01-05T09:00', ...(deadline ? { deadline } : {}),
         ...(a === 1 ? { scheduled: '2026-06-11T10:00' } : {}), ...(resolution ? { resolution } : {}),
@@ -99,7 +99,7 @@ export function writeFixture(dir: string, size: number, options: FixtureOptions 
       writeRecord('actions', actions[0], { name, created: '2026-01-05T09:00' }, `Standalone work.${padding}`, `Unassigned task ${e}`);
     }
     const mentionedProjects = inline ? [next] : [];
-    const content = `Progress ${e}. #artifact/${artifactId(p, 0)}${mentionedProjects.length ? `\n\nMention #project/${next}.` : ''}\n\nCode example: \`#artifact/${artifactId(p, 1)}\`.${padding}`;
+    const content = `Progress ${e}. aside:/artifact/${artifactId(p, 0)}${mentionedProjects.length ? `\n\nMention aside:/project/${next}.` : ''}\n\nCode example: \`aside:/artifact/${artifactId(p, 1)}\`.${padding}`;
     const entry = { id, content, projects, actions, mentionedProjects };
     fixture.entries.push(entry);
     for (const project of [...projects, ...mentionedProjects]) add(fixture.projectEntries, project, [id]);

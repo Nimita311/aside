@@ -46,7 +46,7 @@ export interface ActionFrontMatter {
   scheduled?: string;
   timezone?: string; // IANA zone for `scheduled`; floating if unset
   duration?: string; // ISO 8601 event length; default if unset
-  location?: string; // complete bare #location/? handle; labels belong in Markdown
+  location?: string; // complete bare aside:/location/? URL; labels belong in Markdown
   calendar?: string; // readable calendar name; unsynced if unset
   calendar_account?: string; // optional readable account qualifier
   deadline?: string;

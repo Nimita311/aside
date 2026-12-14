@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="208" viewBox="0 0 660 208" role="img" aria-labelledby="title desc">
+  <title id="title">Semantic search in the Quiet stage example</title>
+  <desc id="desc">The query about an ending without dialogue ranked an entry about a silent finish first.</desc>
+  <rect width="660" height="208" rx="14" fill="#f5f6fb"/>
+  <path d="M43 69v71" stroke="#a7afcc" stroke-dasharray="3 4" stroke-width="2"/>
+  <path d="m38 126 5 5 5-5" fill="none" stroke="#7883a8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="43" cy="50" r="21" fill="#e4e6fd"/>
+  <circle cx="43" cy="155" r="21" fill="#d5eee7"/>
+  <g fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <g stroke="#5248b5">
+      <circle cx="41" cy="48" r="7"/>
+      <path d="m46 53 6 6"/>
+    </g>
+    <g stroke="#116c5c">
+      <rect x="35" y="145" width="16" height="20" rx="2"/>
+      <path d="M39 151h8m-8 4h8m-8 4h5"/>
+    </g>
+  </g>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" fill="#1d2841">
+    <g font-size="13" letter-spacing="1.5" font-weight="700">
+      <text x="82" y="39" fill="#5248b5">QUERY</text>
+      <text x="82" y="144" fill="#116c5c">TOP RESULT</text>
+      <text x="190" y="144" fill="#68728a" letter-spacing="0" font-weight="500" font-size="15">Entry excerpt</text>
+    </g>
+    <g font-size="21">
+      <text x="82" y="69">What did we decide about the <tspan fill="#5248b5" font-weight="650">ending</tspan></text>
+      <text x="82" y="96" fill="#5248b5" font-weight="650">without any dialogue?</text>
+      <text x="82" y="175">Keep the <tspan fill="#116c5c" font-weight="650">silent finish</tspan> for Friday’s performance.</text>
+    </g>
+  </g>
+</svg>

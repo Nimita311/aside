@@ -1,10 +1,10 @@
 import {
-  Kind, buildSchema, getNamedType, getVariableValues, isCompositeType, isListType,
+  Kind, buildASTSchema, getNamedType, getVariableValues, isCompositeType, isListType,
   isNonNullType, isObjectType, isInterfaceType, parse, print, validate, valueFromASTUntyped, visit,
   type DocumentNode, type FieldNode, type GraphQLCompositeType, type GraphQLField,
   type OperationDefinitionNode, type SelectionNode, type SelectionSetNode, type ValueNode, type VariableNode,
 } from 'graphql';
-import { graphQLSDL } from '../../cli/src/graphql/sdl';
+import { graphQLDocument } from '../../cli/src/graphql/sdl';
 import type { EntityRef } from '../lib/types';
 import { isEntryTimestamp } from './entity-reference';
 import { WEB_QUERY_MAX_BYTES, webQueryBytes, type WebQueryRequest } from '../../cli/src/core/web-query';
@@ -49,14 +49,14 @@ type Candidate = {
 type Compiled = {
   operation: OperationDefinitionNode;
   selected: Candidate;
-  keys: { nodes: string; id: string; offset: string; count: string; totalCount: string };
+  keys: { nodes: string; idPath: string[]; offset: string; count: string; totalCount: string };
   additions: FieldNode[];
   variableNames: Set<string>;
 };
 const NAME = /^[_A-Za-z][_0-9A-Za-z]*$/;
 const compiled = new WeakMap<SourceDefinition, Compiled>();
-let schema: ReturnType<typeof buildSchema> | undefined;
-const querySchema = () => schema ??= buildSchema(graphQLSDL());
+let schema: ReturnType<typeof buildASTSchema> | undefined;
+const querySchema = () => schema ??= buildASTSchema(graphQLDocument());
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 function fail(message: string): never { throw new Error(`Invalid entry query: ${message}`); }
 function name(value: unknown, label: string): string {
@@ -78,6 +78,16 @@ function flatten(set: SelectionSetNode, includeConditional = false): FieldNode[]
   return set.selections.flatMap(selection => selection.kind === Kind.FIELD ? [selection]
     : selection.kind === Kind.INLINE_FRAGMENT && (includeConditional || !selection.directives?.length)
       ? flatten(selection.selectionSet, includeConditional) : []);
+}
+// Entry pages expose nodes.id directly. Project and action timelines wrap
+// each entry in a relationship, and every step can have a response alias.
+function selectedPath(fields: FieldNode[], [name, ...rest]: string[]): string[] | undefined {
+  for (const node of fields) {
+    if (node.name.value !== name || node.directives?.length) continue;
+    if (!rest.length) return [responseKey(node)];
+    const child = node.selectionSet && selectedPath(flatten(node.selectionSet), rest);
+    if (child) return [responseKey(node), ...child];
+  }
 }
 function compile(def: SourceDefinition): Compiled {
   const cached = compiled.get(def); if (cached) return cached;
@@ -125,8 +135,8 @@ function compile(def: SourceDefinition): Compiled {
       const definition = parent.getFields()[node.name.value]; if (!definition) continue;
       const type = getNamedType(definition.type), nextPath = [...path, responseKey(node)];
       const nextConditional = conditional || !!node.directives?.length;
-      if (type.name === 'ActionPage') hasActions = true;
-      if (type.name === 'EntryPage') {
+      if (type.name === 'ActionPage' || type.name === 'EntryActionRelationshipPage') hasActions = true;
+      if (type.name === 'EntryPage' || type.name === 'EntryRelationshipPage') {
         const key = nextPath.join('.'), existing = candidates.get(key);
         if (existing) { existing.fields.push(node); existing.conditional ||= nextConditional; }
         else candidates.set(key, { path: nextPath, fields: [node], definition, listAncestor, nullableParents, conditional: nextConditional });
@@ -166,18 +176,17 @@ function compile(def: SourceDefinition): Compiled {
     if (existing) return responseKey(existing);
     const key = uniqueKey(name); additions.push(field(name, key)); return key;
   };
-  const nodes = pageFields.find(node => node.name.value === 'nodes' && !node.directives?.length && node.selectionSet
-    && flatten(node.selectionSet).some(child => child.name.value === 'id' && !child.directives?.length));
-  let nodesKey: string, idKey: string;
-  if (nodes?.selectionSet) {
-    nodesKey = responseKey(nodes);
-    idKey = responseKey(flatten(nodes.selectionSet).find(node => node.name.value === 'id' && !node.directives?.length)!);
-  } else {
-    nodesKey = uniqueKey('nodes'); idKey = 'id';
-    additions.push(field('nodes', nodesKey, { kind: Kind.SELECTION_SET, selections: [field('id')] }));
+  const wrapped = getNamedType(selected.definition.type).name === 'EntryRelationshipPage';
+  const identity = wrapped ? ['entry', 'id'] : ['id'];
+  let path = selectedPath(pageFields, ['nodes', ...identity]);
+  if (!path) {
+    path = [uniqueKey('nodes'), ...identity];
+    const id = field('id');
+    const child = wrapped ? field('entry', undefined, { kind: Kind.SELECTION_SET, selections: [id] }) : id;
+    additions.push(field('nodes', path[0], { kind: Kind.SELECTION_SET, selections: [child] }));
   }
   const value: Compiled = { operation, selected, variableNames, additions,
-    keys: { nodes: nodesKey, id: idKey, offset: scalarKey('offset'), count: scalarKey('count'), totalCount: scalarKey('totalCount') } };
+    keys: { nodes: path[0], idPath: path.slice(1), offset: scalarKey('offset'), count: scalarKey('count'), totalCount: scalarKey('totalCount') } };
   compiled.set(def, value); return value;
 }
 
@@ -244,9 +253,9 @@ export function sourceRequest(def: SourceDefinition, options: SourceRequestOptio
   if (base != null && !record(base)) throw new Error('The entry query where argument must contain an EntryWhere object.');
   const predicates: Record<string, unknown>[] = base == null ? [] : [base];
   const browse: Record<string, unknown> = {};
-  if (options.filter?.type === 'project' || options.filter?.type === 'action') browse[options.filter.type] = options.filter.id;
+  if (options.filter?.type === 'project' || options.filter?.type === 'action') browse[`${options.filter.type}Id`] = options.filter.id;
   else if (options.filter?.type === 'entry') predicates.push({ ids: [options.filter.id] });
-  if (options.search?.trim()) browse.search = options.search.trim();
+  if (options.search?.trim()) browse.contains = options.search.trim();
   if (options.range) { browse.createdFrom = options.range.start; browse.createdTo = options.range.end; }
   if (Object.keys(browse).length) predicates.push({ browse });
   if (options.additionalWhere) predicates.push(options.additionalWhere);
@@ -297,7 +306,8 @@ export function parseSourcePage(def: SourceDefinition, response: unknown, reques
   const order = effectiveSourceOrder(def, request.order, request.variables);
   let previous = request.previousId;
   const ids = nodes.map(node => {
-    const id = record(node) ? node[keys.id] : undefined;
+    let id: unknown = node;
+    for (const key of keys.idPath) id = record(id) ? id[key] : undefined;
     if (typeof id !== 'string' || !isEntryTimestamp(id) || previous !== undefined && (order === 'CREATED_ASC' ? id <= previous : id >= previous)) {
       throw new Error(`The entry query must return unique entry IDs in ${order === 'CREATED_ASC' ? 'ascending' : 'descending'} order.`);
     }

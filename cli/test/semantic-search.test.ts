@@ -57,7 +57,7 @@ describe('persistent semantic search', () => {
     const first = await service.search(f.store, { query: 'fruit', first: 1, kinds: ['entry'], projects: ['space'] });
     expect(first.hits).toHaveLength(1);
     expect(first.hits[0].id).toBe('2026-10-28T12:00:00');
-    expect(first.hits[0].handle).toBe('#entry/2026-10-28T12:00:00');
+    expect(first.hits[0].handle).toBe('aside:/entry/2026-10-28T12:00:00');
     const date = await service.search(f.store, { query: 'fruit', kinds: ['entry'], from: '2026-10-27', to: '2026-10-27' });
     expect(date.hits.map(hit => hit.id)).toEqual(['2026-10-27T10:00:00']);
     const action = await service.search(f.store, { query: 'fruit', kinds: ['action'], projects: ['orchard'] });
@@ -140,7 +140,7 @@ describe('persistent semantic search', () => {
     const result = await (await f.indexed({batchSize: 2})).search(f.store, {query: 'moon', kinds: ['project']});
     expect(f.store.getRevision()).toBeGreaterThan(revision);
     expect(searchSourceVersion(f.store)).toBe(before);
-    expect(result.hits[0].handle).toBe('#project/space');
+    expect(result.hits[0].handle).toBe('aside:/project/space');
   });
 
   it('detects actual metadata, index description, and instance instruction changes', () => {
@@ -192,11 +192,11 @@ describe('persistent semantic search', () => {
     const f = fixture();
     f.writeProject('orchard', Array.from({ length: 125 }, (_, index) => `# Distractor ${index}\nApple fruit tree orchard harvest.`).join('\n\n')); f.store.rebuild();
     const service = await f.indexed();
-    const result = await service.search(f.store, { query: 'fruit', first: 1, kinds: ['project'] }, { allowedHandles: ['#project/space'] });
-    expect(result.hits.map(hit => hit.handle)).toEqual(['#project/space']);
+    const result = await service.search(f.store, { query: 'fruit', first: 1, kinds: ['project'] }, { allowedHandles: ['aside:/project/space'] });
+    expect(result.hits.map(hit => hit.handle)).toEqual(['aside:/project/space']);
     expect(result.hits[0].score).toBeLessThan(0.1);
     f.calls.length = 0;
-    const disjoint = await service.search(f.store, { query: 'fruit', projects: ['orchard'] }, { allowedHandles: ['#project/space'] });
+    const disjoint = await service.search(f.store, { query: 'fruit', projects: ['orchard'] }, { allowedHandles: ['aside:/project/space'] });
     expect(disjoint.hits).toEqual([]);
     expect(f.calls).toEqual([]);
   });
@@ -204,11 +204,11 @@ describe('persistent semantic search', () => {
   it('paginates ranked unique records after deduplicating a long document', async () => {
     const f = fixture();
     f.writeProject('orchard', Array.from({ length: 125 }, (_, index) => `# Section ${index}\nApple fruit tree orchard harvest.`).join('\n\n')); f.store.rebuild();
-    const service = await f.indexed(); const allowedHandles = ['#project/orchard', '#project/space'];
+    const service = await f.indexed(); const allowedHandles = ['aside:/project/orchard', 'aside:/project/space'];
     const first = await service.search(f.store, { query: 'fruit', first: 1 }, { allowedHandles });
     const next = await service.search(f.store, { query: 'fruit', first: 1 }, { allowedHandles, offset: 1 });
-    expect(first.hits.map(hit => hit.handle)).toEqual(['#project/orchard']);
-    expect(next.hits.map(hit => hit.handle)).toEqual(['#project/space']);
+    expect(first.hits.map(hit => hit.handle)).toEqual(['aside:/project/orchard']);
+    expect(next.hits.map(hit => hit.handle)).toEqual(['aside:/project/space']);
     f.calls.length = 0;
     expect((await service.search(f.store, { query: 'fruit', first: 1 }, { allowedHandles, offset: 2 })).hits).toEqual([]);
     expect(f.calls).toEqual([]);
@@ -217,7 +217,7 @@ describe('persistent semantic search', () => {
   it('reads already synchronized empty eligible pages while skipping query inference', async () => {
     const f = fixture(); const service = await f.indexed();
     expect((await service.search(f.store, { query: 'fruit' }, { allowedHandles: [] })).hits).toEqual([]);
-    expect((await service.search(f.store, { query: 'fruit' }, { allowedHandles: ['#project/missing'] })).hits).toEqual([]);
+    expect((await service.search(f.store, { query: 'fruit' }, { allowedHandles: ['aside:/project/missing'] })).hits).toEqual([]);
     expect((await service.search(f.store, { query: 'fruit' }, { offset: Number.MAX_SAFE_INTEGER })).hits).toEqual([]);
     expect(f.calls.flat()).toHaveLength(6);
     expect(f.calls.flat()).not.toContain('fruit');
@@ -227,10 +227,10 @@ describe('persistent semantic search', () => {
   it('keeps pagination stable across native top-k ties and picks a deterministic best passage', async () => {
     const f = fixture(); const allowedHandles: string[] = [];
     const ids = Array.from({ length: 300 }, (_, index) => `tied-${String(index).padStart(3, '0')}`);
-    for (const id of ids) { f.writeProject(id, `A single passage for ${id}.`); allowedHandles.push(`#project/${id}`); }
+    for (const id of ids) { f.writeProject(id, `A single passage for ${id}.`); allowedHandles.push(`aside:/project/${id}`); }
     const multiple = 'tied-multiple';
     f.writeProject(multiple, Array.from({ length: 150 }, (_, index) => `# Section ${index}\nA different tied passage ${index}.`).join('\n\n'));
-    allowedHandles.push(`#project/${multiple}`);
+    allowedHandles.push(`aside:/project/${multiple}`);
     writeFileSync(join(f.data, 'projects/2026/index.yaml'), [...ids, multiple].map(id => `- id: ${id}\n  description: Tied score regression`).join('\n'));
     f.store.rebuild();
     const service = await f.indexed({ embedder: fixedGeneration('constant-vectors', async texts => texts.map(() => [1, 1, 1])) });
@@ -240,8 +240,8 @@ describe('persistent semantic search', () => {
     expect(first.hits).toEqual(full.hits.slice(0, 20));
     expect(next.hits).toEqual(full.hits.slice(20, 40));
     expect(new Set([...first.hits, ...next.hits].map(hit => hit.handle)).size).toBe(40);
-    const selected = await service.search(f.store, { query: 'a query', first: 1 }, { allowedHandles: [`#project/${multiple}`] });
-    const passages = collectDocuments(f.store).filter(document => document.handle === `#project/${multiple}`).flatMap(chunkDocument)
+    const selected = await service.search(f.store, { query: 'a query', first: 1 }, { allowedHandles: [`aside:/project/${multiple}`] });
+    const passages = collectDocuments(f.store).filter(document => document.handle === `aside:/project/${multiple}`).flatMap(chunkDocument)
       .sort((a, b) => a.chunkId.localeCompare(b.chunkId));
     expect(selected.hits).toHaveLength(1);
     expect(selected.hits[0].snippet).toBe(passages[0].snippet);
@@ -257,13 +257,13 @@ describe('persistent semantic search', () => {
     await blocking.reconcile(f.store); block = true;
     const running = blocking.search(f.store, { query: 'fruit' });
     await started;
-    const kinds: Array<'project' | 'entry'> = ['project']; const projects = ['space']; const allowedHandles = ['#project/space'];
+    const kinds: Array<'project' | 'entry'> = ['project']; const projects = ['space']; const allowedHandles = ['aside:/project/space'];
     const input = { query: 'fruit', first: 1, kinds, projects }; const options = { allowedHandles, offset: 0 };
     const following = followingService.search(f.store, input, options);
-    kinds[0] = 'entry'; projects[0] = 'orchard'; allowedHandles[0] = '#project/orchard'; input.query = 'moon'; options.offset = 100;
+    kinds[0] = 'entry'; projects[0] = 'orchard'; allowedHandles[0] = 'aside:/project/orchard'; input.query = 'moon'; options.offset = 100;
     release();
     await running;
-    expect((await following).hits.map(hit => hit.handle)).toEqual(['#project/space']);
+    expect((await following).hits.map(hit => hit.handle)).toEqual(['aside:/project/space']);
   });
 
   it('cancels a queued paginated request before it performs inference', async () => {
@@ -276,7 +276,7 @@ describe('persistent semantic search', () => {
     await blocking.reconcile(f.store); block = true;
     const running = blocking.search(f.store, { query: 'fruit' }); await started;
     const controller = new AbortController();
-    const queued = followingService.search(f.store, { query: 'moon', first: 1 }, { allowedHandles: ['#project/orchard', '#project/space'], offset: 1, signal: controller.signal });
+    const queued = followingService.search(f.store, { query: 'moon', first: 1 }, { allowedHandles: ['aside:/project/orchard', 'aside:/project/space'], offset: 1, signal: controller.signal });
     controller.abort(new Error('cancelled page'));
     await expect(queued).rejects.toThrow('cancelled page');
     release(); await running;
@@ -286,7 +286,7 @@ describe('persistent semantic search', () => {
 
 describe('chunking and lexical ranking', () => {
   it('bounds passages, preserves heading context and gives exact terms a BM25 ranking', () => {
-    const chunks = chunkDocument({ kind: 'project', id: 'test', handle: '#project/test', name: 'Test', description: 'Description', created: '2026-01-01', projects: [], content: `# Long section\n${'apples '.repeat(1000)}\n# Next\nrare-code-123` });
+    const chunks = chunkDocument({ kind: 'project', id: 'test', handle: 'aside:/project/test', name: 'Test', description: 'Description', created: '2026-01-01', projects: [], content: `# Long section\n${'apples '.repeat(1000)}\n# Next\nrare-code-123` });
     expect(chunks.every(chunk => chunk.text.length < 3500)).toBe(true);
     expect(chunks[1].snippet.startsWith('# Long section')).toBe(true);
     expect(lexicalRanking(chunks, 'rare-code-123', 1)[0].chunkId).toBe(chunks.at(-1)?.chunkId);

@@ -5,7 +5,7 @@ import { projectionId, projectedAction } from '../src/core/recurrence.js';
 import { scheduleInstant } from '../src/core/scheduling.js';
 import type { Action } from '../src/core/types.js';
 
-const definition = {run: {model: 'external', prompt: '#artifact/2026-10-12-instructions'}};
+const definition = {run: {model: 'external', prompt: '2026-10-12-instructions'}};
 const base = Date.parse('2026-10-12T12:00:00Z');
 let scheduler: AutomationScheduler;
 beforeEach(() => {vi.useFakeTimers(); vi.setSystemTime(base);});

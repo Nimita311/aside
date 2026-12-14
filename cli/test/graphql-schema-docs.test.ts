@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildClientSchema, getIntrospectionQuery, graphqlSync, printSchema, validateSchema, type IntrospectionQuery } from 'graphql';
+import { buildClientSchema, getIntrospectionQuery, graphqlSync, isInputObjectType, parse, printSchema, validate, validateSchema, type IntrospectionQuery } from 'graphql';
 import { buildGraphQLSchema } from '../src/graphql/schema.js';
 
 // Documentation is part of the agent API: a client must discover constraints
@@ -36,8 +36,23 @@ describe('GraphQL agent schema documentation', () => {
     expect((schema.getType('ShowOutcome') as any).getValues().map((value: any) => value.name)).toEqual(['OPENED', 'RETURNED', 'UNAVAILABLE']);
     const source = (schema.getType('ShowInput') as any).getFields().source;
     expect(source.type.toString()).toBe('String');
-    expect(source.description).toContain('attachment handle');
+    expect(source.description).toContain('attachment URL');
     expect(source.description).toContain('return context');
+  });
+
+  it('requires ID-suffixed input fields and rejects the object field names', () => {
+    const schema = buildClientSchema(introspection());
+    for (const [type, name, mutation] of [
+      ['RelatedProjectInput', 'project', 'updateProject(id: "p", input: {relatedProjects: {set: [{project: "q", description: "Link"}]}})'],
+      ['UpdateOccurrenceInput', 'template', 'updateOccurrence(input: {template: "t", original: "2026-10-11", status: DONE})'],
+    ]) {
+      const input = schema.getType(type);
+      if (!isInputObjectType(input)) throw new Error(`${type} must be an input object`);
+      expect(input.getFields()[`${name}Id`].type.toString()).toBe('ID!');
+      expect(input.getFields()[name]).toBeUndefined();
+      const errors = validate(schema, parse(`mutation { ${mutation} { error } }`));
+      expect(errors.some(error => error.message.includes(`${name}Id`))).toBe(true);
+    }
   });
 
   it('exposes resolved project relations and typed content links through introspection', () => {
@@ -50,11 +65,38 @@ describe('GraphQL agent schema documentation', () => {
     expect(relation.getFields().project.type.toString()).toBe('Project!');
     expect(relation.getFields().direction.type.toString()).toBe('ProjectRelationDirection!');
     expect((schema.getType('ProjectRelationDirection') as any).getValues().map((value: any) => value.name)).toEqual(['OUTGOING', 'INCOMING', 'BIDIRECTIONAL']);
+    const where = (schema.getType('ProjectWhere') as any).getFields();
+    for (const name of ['outgoingProjectIds', 'incomingProjectIds']) expect(where[name].type.toString()).toBe('[ID!]');
+    const direction = project.getFields().relatedProjects.args.find((arg: any) => arg.name === 'direction');
+    expect(direction.type.toString()).toBe('[ProjectRelationDirection!]');
+    expect(where.relatedProjects.type.getFields().direction.type.toString()).toBe(direction.type.toString());
+    for (const name of ['ActionWhere', 'ArtifactWhere']) {
+      expect((schema.getType(name) as any).getFields().projects.type.getFields()).not.toHaveProperty('direction');
+    }
     expect(schema.getPossibleTypes(schema.getType('LinkTarget') as any).map((type: any) => type.name)).toEqual(['Entry', 'Project', 'Action', 'Artifact']);
     for (const name of ['Entry', 'Project', 'Action', 'Artifact']) {
       const fields = (schema.getType(name) as any).getFields();
       expect(fields.links.type.toString()).toBe('LinkPage!');
       expect(fields.backlinks.type.toString()).toBe('LinkPage!');
+    }
+  });
+
+  it('exposes the same relationship selector on entry pages and their predicates in both directions', () => {
+    const schema = buildClientSchema(introspection());
+    for (const [owner, field, target] of [
+      ['Entry', 'projects', 'Project'], ['Entry', 'actions', 'Action'],
+      ['Project', 'entries', 'Entry'], ['Action', 'entries', 'Entry'],
+    ]) {
+      const relationship = target === 'Entry' ? 'EntryRelationship' : `Entry${target}Relationship`;
+      const read = (schema.getType(owner) as any).getFields()[field];
+      expect(read.type.toString()).toBe(`${relationship}Page!`);
+      expect(read.args.find((arg: any) => arg.name === 'relationship').type.toString()).toBe('EntryRelationshipKind');
+      const fields = (schema.getType(relationship) as any).getFields();
+      expect(fields[target.toLowerCase()].type.toString()).toBe(`${target}!`);
+      expect(fields.relationships.type.toString()).toBe('[EntryRelationshipKind!]!');
+      const predicate = (schema.getType(`${owner}Where`) as any).getFields()[field].type;
+      expect(predicate.getFields().relationship.type.toString()).toBe('EntryRelationshipKind');
+      for (const key of ['some', 'none']) expect(predicate.getFields()[key].type.toString()).toBe(`${target}Where`);
     }
   });
 
@@ -77,6 +119,30 @@ describe('GraphQL agent schema documentation', () => {
       if (type.kind === 'ENUM') for (const value of type.enumValues) {
         expect(value.description, `${type.name}.${value.name}`).toBeTruthy();
       }
+    }
+  });
+
+  it('matches execution input names to reads and keeps required fields unambiguous', () => {
+    const schema = buildClientSchema(introspection());
+    const fields = (name: string) => {
+      const type = schema.getType(name);
+      if (!isInputObjectType(type)) throw new Error(`${name} must be an input object`);
+      return type.getFields();
+    };
+    for (const [type, field, expected, previous] of [
+      ['CreateAutomationInput', 'execution', 'AutomationRunInput!', 'run'],
+      ['DelegationInput', 'execution', 'AgentRunInput!', 'run'],
+      ['AgentRunInput', 'instructionArtifact', 'ArtifactLinkInput!', 'prompt'],
+    ]) {
+      expect(fields(type)[field].type.toString()).toBe(expected);
+      expect(fields(type)[previous]).toBeUndefined();
+    }
+    expect(fields('UpdateAutomationInput').run.deprecationReason).toBe('Use execution.');
+    for (const type of ['AutomationRunInput', 'AutomationRunPatchInput']) {
+      const input = fields(type);
+      expect(Object.keys(input).filter(key => !input[key].deprecationReason)).toEqual(['command', 'args', 'model', 'instructionArtifact']);
+      expect(input.script.deprecationReason).toBe('Use command.');
+      expect(input.prompt.deprecationReason).toBe('Use instructionArtifact.');
     }
   });
 
@@ -119,8 +185,8 @@ describe('GraphQL agent schema documentation', () => {
     expect(description('UpdateArtifactInput', 'attachments')).toContain('Adds or replaces only');
     expect(description('UpdateActionInput', 'body')).toContain('null is not accepted');
     expect(description('UpdateActionInput', 'scheduled')).toContain('Null deschedules');
-    expect(description('CaptureInput', 'content')).toContain('exactly one of content or contentFile');
-    expect(description('CaptureInput', 'contentFile')).toContain('Absolute path');
+    expect(description('CaptureInput', 'body')).toContain('exactly one of body or bodyFile');
+    expect(description('CaptureInput', 'bodyFile')).toContain('Absolute path');
     expect(description('ArtifactAttachmentInput', 'source')).toContain('on this server');
     expect(description('CapturePayload', 'createdProjects')).toContain('excluding links to existing');
     expect(description('Mutation')).toContain('earlier writes survive later failures');
@@ -150,7 +216,13 @@ describe('GraphQL agent schema documentation', () => {
     expect(schema.getType('OccurrenceIdentity')).toBeUndefined();
     expect(sdl).toContain('Do not derive from current scheduled time');
     expect(sdl).toContain('input RecurrenceMutationInput @oneOf');
-    expect(sdl).toContain('input ProjectLinkInput @oneOf');
+    for (const name of ['ProjectLinkInput', 'ActionLinkInput', 'ArtifactLinkInput']) {
+      const link = data.__schema.types.find(type => type.name === name)!;
+      if (link.kind !== 'INPUT_OBJECT') throw new Error(`${name} must be an input object`);
+      expect(link.isOneOf).toBe(true);
+      expect(link.inputFields.filter(field => !field.isDeprecated).map(field => field.name)).toEqual(['id', 'create']);
+      expect(link.inputFields.find(field => field.name === 'existingId')?.deprecationReason).toBe('Use id.');
+    }
     expect(sdl).not.toContain('model: Model');
   });
 
@@ -161,9 +233,9 @@ describe('GraphQL agent schema documentation', () => {
     expect(content.possibleTypes.map(type => type.name)).toEqual(['MarkdownContent', 'Attachment']);
     const artifact = data.__schema.types.find(type => type.name === 'Artifact')!;
     if (artifact.kind !== 'OBJECT') throw new Error('Artifact must be an object');
-    expect(artifact.fields.map(field => field.name)).toEqual(expect.arrayContaining(['content', 'attachments']));
-    for (const name of ['body', 'files', 'contentFilename']) expect(artifact.fields.map(field => field.name)).not.toContain(name);
-    const field = artifact.fields.find(field => field.name === 'content')!;
+    expect(artifact.fields.map(field => field.name)).toEqual(expect.arrayContaining(['body', 'primaryContent', 'content', 'attachments']));
+    for (const name of ['files', 'contentFilename']) expect(artifact.fields.map(field => field.name)).not.toContain(name);
+    const field = artifact.fields.find(field => field.name === 'primaryContent')!;
     expect(field.type).toEqual({kind: 'UNION', name: 'ArtifactContent', ofType: null});
     expect(field.description).toContain('exactly one indexed attachment');
     expect(field.description).toContain('no single primary content');
@@ -180,7 +252,7 @@ describe('GraphQL agent schema documentation', () => {
     const target = schema.getType('LinkTarget') as any;
     expect(target.astNode?.kind ?? target.constructor.name).toBe('GraphQLInterfaceType');
     expect(schema.getPossibleTypes(target).map(type => type.name)).toEqual(['Entry', 'Project', 'Action', 'Artifact']);
-    expect(Object.keys(target.getFields())).toEqual(expect.arrayContaining(['id', 'handle', 'created', 'description', 'filePath', 'links', 'backlinks', 'attachmentLinks']));
+    expect(Object.keys(target.getFields())).toEqual(expect.arrayContaining(['id', 'handle', 'createdAt', 'body', 'created', 'description', 'filePath', 'links', 'backlinks', 'attachmentLinks']));
     const attachment = schema.getType('Attachment') as any;
     expect(Object.keys(attachment.getFields())).toEqual(['backlinks', 'filename', 'handle', 'filePath', 'error']);
     expect((schema.getType('Occurrence') as any).getFields().template.type.toString()).toBe('Action');
@@ -261,7 +333,9 @@ describe('GraphQL agent schema documentation', () => {
     expect(field('AutomationLogPage', 'nextOffset').description).toContain('Byte offset');
     const automation = data.__schema.types.find(type => type.name === 'Automation')!;
     if (automation.kind !== 'OBJECT') throw new Error('Automation must be an object');
-    expect(automation.fields.map(item => item.name)).toEqual(['name', 'schedule', 'run', 'enabled', 'timeout', 'overlap', 'next', 'running', 'log']);
+    expect(automation.fields.filter(item => !item.isDeprecated).map(item => item.name)).toEqual([
+      'handle', 'name', 'schedule', 'execution', 'enabled', 'timeout', 'overlap', 'resultProjectIds', 'nextRunAt', 'running', 'runs',
+    ]);
     for (const name of ['models', 'automationRuntime', 'automationLog']) expect(query.fields.map(item => item.name)).not.toContain(name);
     for (const name of ['Automations', 'AutomationRuntime', 'AutomationJobRuntime']) expect(data.__schema.types.map(type => type.name)).not.toContain(name);
   });

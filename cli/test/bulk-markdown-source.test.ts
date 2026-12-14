@@ -41,6 +41,13 @@ function fixture(): Store {
 }
 
 describe('bulk Markdown source owner', () => {
+  it('blocks edits that would leave duplicate regions', () => {
+    const source = fixture();
+    const edit = {kind: 'project' as const, id: project, path: join(root, projectPath), text: 'Original body.',
+      replacement: '<div data-region="status">First</div>\n\n<h2 data-region="status">Second</h2>'};
+    expect(source.previewMarkdownBodyEdits([edit]).blockers).toEqual([expect.stringContaining('Duplicate region ID')]);
+  });
+
   it('fills an empty entry without consuming the next preamble or altering CRLF metadata', () => {
     const source = fixture();
     const original = '\uFEFF' + (weeklyHeader + entryBlock(entry, '') + entryBlock(neighbor, '\nOriginal body.  \n')).replaceAll('\n', '\r\n');

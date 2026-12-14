@@ -98,7 +98,7 @@ describe('context summary boundaries', () => {
     expect(header.querySelector('.summary-facts')).toBeNull();
     expect(header.querySelector('.artifact-parent, .asset-path')).toBeNull();
     expect(root.querySelector('[data-context-detail] .artifact-parent')?.textContent).toContain('Launch brief');
-    expect(root.querySelector('[data-context-detail] .asset-path')?.textContent).toBe('#artifact/2026-10-12-brief/review.md');
+    expect(root.querySelector('[data-context-detail] .asset-path')?.textContent).toBe('aside:/artifact/2026-10-12-brief/review.md');
     expect(root.querySelector('[data-context-detail] .detail-body strong')?.textContent).toBe('review');
   });
 

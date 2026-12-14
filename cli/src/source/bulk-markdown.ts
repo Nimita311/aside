@@ -1,5 +1,6 @@
 import {createHash} from 'node:crypto';
 import {ENTRY_FENCE, ENTRY_PREAMBLE, parseEntryBlock, splitFrontMatter} from '../core/parser.js';
+import {parseRegions} from '../core/regions.js';
 import type {SourceRecordKind} from './source-health.js';
 
 export interface MarkdownBodyTarget {kind: SourceRecordKind; id: string}
@@ -82,6 +83,8 @@ export function renderMarkdownBodyEdits(path: string, source: string,
   const pieces: string[] = [];
   let offset = 0;
   for (const {edit, range} of patches) {
+    const {errors} = parseRegions(edit.replacement.trim());
+    if (errors.length) throw new Error(`Invalid regions in ${edit.kind} ${edit.id}. ${errors.join(' ')}`);
     pieces.push(source.slice(offset, range.start), range.prefix ?? '', edit.replacement, range.suffix ?? '');
     offset = range.end;
   }

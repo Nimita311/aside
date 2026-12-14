@@ -47,7 +47,7 @@ describe('formatPagination', () => {
 
 describe('formatArtifactIndex', () => {
   it('formats the handle and description with em dash', () => {
-    expect(formatArtifactIndex({ id: '2026-05-05-plan', description: 'A test artifact' })).toBe('#artifact/2026-05-05-plan — A test artifact');
+    expect(formatArtifactIndex({ id: '2026-05-05-plan', description: 'A test artifact' })).toBe('aside:/artifact/2026-05-05-plan — A test artifact');
   });
 });
 
@@ -60,7 +60,7 @@ describe('formatArtifactFull', () => {
   it('includes id, handle, name, created', () => {
     const result = formatArtifactFull('2026-05-05-plan', baseArtifact, [], [], []);
     expect(result).toContain('id: 2026-05-05-plan');
-    expect(result).toContain('handle: #artifact/2026-05-05-plan');
+    expect(result).toContain('handle: aside:/artifact/2026-05-05-plan');
     expect(result).toContain('name: Plan');
     expect(result).toContain('created: 2026-05-05T14:00');
   });
@@ -71,10 +71,10 @@ describe('formatArtifactFull', () => {
   });
 
   it('includes each association list when present', () => {
-    const result = formatArtifactFull('2026-05-05-plan', baseArtifact, ['proj-a', 'proj-b'], ['action-x'], ['#entry/2026-05-05T14:00']);
+    const result = formatArtifactFull('2026-05-05-plan', baseArtifact, ['proj-a', 'proj-b'], ['action-x'], ['aside:/entry/2026-05-05T14:00']);
     expect(result).toContain('projects: [proj-a, proj-b]');
     expect(result).toContain('actions: [action-x]');
-    expect(result).toContain('backlinks: [#entry/2026-05-05T14:00]');
+    expect(result).toContain('backlinks: [aside:/entry/2026-05-05T14:00]');
   });
 
   it('omits each association line when empty', () => {
@@ -96,9 +96,9 @@ describe('formatAttachmentFiles', () => {
   });
 
   it('lists each file with its observed handle, path, or error', () => {
-    const files = [{ filename: 'a.pdf', handle: '#artifact/plan/a.pdf', path: '/data/a.pdf' }, { filename: 'b.pdf', error: 'Missing file' }];
+    const files = [{ filename: 'a.pdf', handle: 'aside:/artifact/plan/a.pdf', path: '/data/a.pdf' }, { filename: 'b.pdf', error: 'Missing file' }];
     expect(formatAttachmentFiles(files, 'plan', ['a.pdf', 'b.pdf'])).toEqual([
-      'attachment_files:', '  - filename: a.pdf', '    handle: #artifact/plan/a.pdf', '    path: /data/a.pdf', '  - filename: b.pdf', '    error: Missing file',
+      'attachment_files:', '  - filename: a.pdf', '    handle: aside:/artifact/plan/a.pdf', '    path: /data/a.pdf', '  - filename: b.pdf', '    error: Missing file',
     ]);
   });
 });
@@ -178,8 +178,8 @@ describe('lossless scalar framing', () => {
     const punctuated = ['literal]', '[literal', '{literal}', '  literal  ', '"unfinished'];
     const encoded = formatArtifactMeta('2026-10-03-plan', artifact, [], punctuated, []);
     expect(JSON.parse(encoded.match(/^actions: (.+)$/m)![1])).toEqual(punctuated);
-    expect(formatArtifactMeta('2026-10-03-plan', artifact, [], [], ['#entry/2026-10-03T09:00', '#project/2026-10-03-work']))
-      .toContain('backlinks: [#entry/2026-10-03T09:00, #project/2026-10-03-work]');
+    expect(formatArtifactMeta('2026-10-03-plan', artifact, [], [], ['aside:/entry/2026-10-03T09:00', 'aside:/project/2026-10-03-work']))
+      .toContain('backlinks: [aside:/entry/2026-10-03T09:00, aside:/project/2026-10-03-work]');
   });
 
   it('quotes an index ID containing the row separator without quoting ordinary descriptions', () => {
@@ -188,11 +188,11 @@ describe('lossless scalar framing', () => {
     const ordinary = formatArtifactIndex({ id: '2026-a', description: 'b — c' });
     expect(combined).not.toBe(ordinary);
     const fields = combined.match(/^("(?:[^"\\]|\\.)*") — (.*)$/)!;
-    expect(JSON.parse(fields[1])).toBe(`#artifact/${id}`);
+    expect(JSON.parse(fields[1])).toBe(`aside:/artifact/${id}`);
     expect(fields[2]).toBe('c');
-    expect(ordinary).toBe('#artifact/2026-a — b — c');
+    expect(ordinary).toBe('aside:/artifact/2026-a — b — c');
     expect(formatArtifactIndex({ id: '2026-10-03-plan', description: 'Plan, draft — review' }))
-      .toBe('#artifact/2026-10-03-plan — Plan, draft — review');
+      .toBe('aside:/artifact/2026-10-03-plan — Plan, draft — review');
   });
 
   it('escapes artifact scalars, attachment filenames, and all association lists', () => {
@@ -201,7 +201,7 @@ describe('lossless scalar framing', () => {
       [{filename: injected, error: 'Invalid attachment fixture'}]);
     expectSafe(result);
     expect(readScalar(result, 'id')).toBe(injected);
-    expect(readScalar(result, 'handle')).toBe(`#artifact/${injected}`);
+    expect(readScalar(result, 'handle')).toBe(`aside:/artifact/${injected}`);
     expect(readScalar(result, 'name')).toBe(injected);
     expect(readScalar(result, 'created')).toBe(injected);
     expect(result.match(/^id: /gm)).toHaveLength(1);
@@ -209,9 +209,9 @@ describe('lossless scalar framing', () => {
       expect(JSON.parse(result.match(new RegExp(`^${key}: (.+)$`, 'm'))![1])).toEqual([injected]);
     }
     const valid = formatArtifactMeta('2026-10-03-plan', { frontMatter: { name: 'Plan', created: '2026-10-03T09:00', attachments: ['final % draft.pdf'] }, body: '' }, [], [], [], undefined,
-      [{filename: 'final % draft.pdf', handle: '#artifact/2026-10-03-plan/final%20%25%20draft.pdf', path: '/fixture/final % draft.pdf'}]);
+      [{filename: 'final % draft.pdf', handle: 'aside:/artifact/2026-10-03-plan/final%20%25%20draft.pdf', path: '/fixture/final % draft.pdf'}]);
     expect(valid).toContain('attachments: [final % draft.pdf]');
-    expect(valid).toContain('target: #artifact/2026-10-03-plan/final%20%25%20draft.pdf');
+    expect(valid).toContain('target: aside:/artifact/2026-10-03-plan/final%20%25%20draft.pdf');
   });
 
   it('escapes attachment file rows without forging records', () => {
@@ -228,14 +228,14 @@ describe('lossless scalar framing', () => {
     expectSafe(result);
     expect(result.split('\n')).toHaveLength(1);
     const [id, description] = result.split(' — ');
-    expect(JSON.parse(id)).toBe(`#artifact/${injected}`);
+    expect(JSON.parse(id)).toBe(`aside:/artifact/${injected}`);
     expect(JSON.parse(description)).toBe('Line one Line two Line three\u001b[0m\u2028four');
   });
 
   it('keeps ordinary scalar values and intentional spaces unchanged', () => {
     const artifact = { frontMatter: { name: '  Exact display name  ', created: '2026-10-03T09:00' }, body: '' };
     expect(formatArtifactMeta('2026-10-03-plan', artifact, ['project-a'], [], [], 'Plain description')).toBe([
-      'id: 2026-10-03-plan', 'handle: #artifact/2026-10-03-plan', 'name:   Exact display name  ', 'created: 2026-10-03T09:00', 'description: Plain description', 'projects: [project-a]',
+      'id: 2026-10-03-plan', 'handle: aside:/artifact/2026-10-03-plan', 'name:   Exact display name  ', 'created: 2026-10-03T09:00', 'description: Plain description', 'projects: [project-a]',
     ].join('\n'));
   });
 

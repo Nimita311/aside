@@ -51,7 +51,7 @@ The smallest heading still carries a clear hierarchy.
 
 > Clear writing begins by making a decision about what the reader needs next.
 >
-> A quotation can contain **emphasis**, a [labeled project reference](#project/2026-10-12-aurora), and a second paragraph.
+> A quotation can contain **emphasis**, a [labeled project reference](aside:/project/2026-10-12-aurora), and a second paragraph.
 >
 > > Nested quotations retain their own inset.
 
@@ -92,15 +92,15 @@ The following table deliberately overflows a narrow reader. Each column remains 
 
 ## References are part of the prose
 
-Bare entity handles become readable references: #project/2026-10-12-aurora, #action/2026-10-12-review, and #entry/2026-10-18T09:30. Authored labels stay intact: [**Aurora's launch plan**](#project/2026-10-12-aurora) and [review the final decision](#action/2026-10-12-review).
+Bare entity handles become readable references: aside:/project/2026-10-12-aurora, aside:/action/2026-10-12-review, and aside:/entry/2026-10-18T09:30. Authored labels stay intact: [**Aurora's launch plan**](aside:/project/2026-10-12-aurora) and [review the final decision](aside:/action/2026-10-12-review).
 
-Artifacts work the same way: #artifact/2026-10-12-diagrams, [the local media kit](#artifact/2026-10-12-media), and [the supporting Markdown specimen](#artifact/2026-10-12-typography/specimen.md). A [relative local document](../../assets/launch-checklist.md) opens in the file reader. An [external reference](https://example.com/aurora) retains its web destination.
+Artifacts work the same way: aside:/artifact/2026-10-12-diagrams, [the local media kit](aside:/artifact/2026-10-12-media), and [the supporting Markdown specimen](aside:/artifact/2026-10-12-typography/specimen.md). A [relative local document](../../assets/launch-checklist.md) opens in the file reader. An [external reference](https://example.com/aurora) retains its web destination.
 
-Dates have their own references: #date/2026-10-19, #date/2026-10-19T14:00[America/Los_Angeles], and #date/2026-10-20T09:00[Asia/Tokyo].
+Dates have their own references: aside:/date/2026-10-19, aside:/date/2026-10-19T14:00[America/Los_Angeles], and aside:/date/2026-10-20T09:00[Asia/Tokyo].
 
-Locations keep coordinates and postal addresses together: #location/?geo=51.5034,-0.1276&postal=10%20Downing%20Street/London/ and [**the meeting place**](#location/?geo=51.5034,-0.1276&postal=10%20Downing%20Street/London/). A coordinate-only location is #location/?geo=35.6812,139.7671; a postal-only location is #location/?postal=%E6%9D%B1%E4%BA%AC/%E5%8D%83%E4%BB%A3%E7%94%B0%E5%8C%BA/.
+Locations keep coordinates and postal addresses together: aside:/location/?geo=51.5034,-0.1276&postal=10%20Downing%20Street/London/ and [**the meeting place**](aside:/location/?geo=51.5034,-0.1276&postal=10%20Downing%20Street/London/). A coordinate-only location is aside:/location/?geo=35.6812,139.7671; a postal-only location is aside:/location/?postal=%E6%9D%B1%E4%BA%AC/%E5%8D%83%E4%BB%A3%E7%94%B0%E5%8C%BA/.
 
-Lifecycle treatments compose in the same line: backlog #action/2026-10-12-backlog; slipped #action/2026-10-12-slipped; due #action/2026-10-12-due; overdue #action/2026-10-12-overdue; done #action/2026-10-12-done; cancelled #action/2026-10-12-cancelled; ended project #project/2026-10-05-discovery.
+Lifecycle treatments compose in the same line: backlog aside:/action/2026-10-12-backlog; slipped aside:/action/2026-10-12-slipped; due aside:/action/2026-10-12-due; overdue aside:/action/2026-10-12-overdue; done aside:/action/2026-10-12-done; cancelled aside:/action/2026-10-12-cancelled; ended project aside:/project/2026-10-05-discovery.
 
 ## Language, punctuation, and long strings
 
@@ -124,7 +124,7 @@ The renderer also retains safe HTML semantics: H<sub>2</sub>O, x<sup>2</sup>, <k
 
 ## An image belongs with its explanation
 
-![Aurora's abstract sunrise over layered hills](#artifact/2026-10-12-media/aurora.svg)
+![Aurora's abstract sunrise over layered hills](aside:/artifact/2026-10-12-media/aurora.svg)
 
 The illustration is a local SVG attachment. Its alternative text explains the content when the image is unavailable.
 

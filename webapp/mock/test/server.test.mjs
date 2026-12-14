@@ -35,7 +35,7 @@ describe('mock HTTP server', () => {
     const original = (await json(`${instancePath}/data`, {}, second)).instance.manifest.config;
     const sidebar = [
       { items: [{ label: 'Calmer notes', timeline: 'calmer' }] },
-      { title: 'Launch', items: [{ entity: '#project/2026-10-12-aurora' }] },
+      { title: 'Launch', items: [{ entity: 'aside:/project/2026-10-12-aurora' }] },
     ];
     const write = post({ sidebar, expectedSidebar: original.webapp?.sidebar ?? [] });
     expect(await json(`${instancePath}/sidebar`, write, first)).toEqual({ sidebar });

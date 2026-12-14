@@ -13,7 +13,7 @@ function options(format: '24h' | '12h' = '24h'): RenderOptions {
 afterEach(() => document.body.replaceChildren());
 describe('live time format preferences', () => {
   it('updates handles, generated entry names and reader title while preserving authored labels and IDs', () => {
-    const entry = { meta: { created: stamp }, weekFile: '2026-09-28', content: `Authored 15:30. #entry/${stamp} and [**Earlier note**](#entry/${stamp}).` };
+    const entry = { meta: { created: stamp }, weekFile: '2026-09-28', content: `Authored 15:30. aside:/entry/${stamp} and [**Earlier note**](aside:/entry/${stamp}).` };
     const host = document.createElement('main'); document.body.append(host);
     const card = renderEntry(entry, options(), host), reader = renderEntryDetail(entry, options()); document.body.append(reader);
     const handle = card.querySelector<HTMLAnchorElement>('.em-time')!, bare = card.querySelector<HTMLAnchorElement>('a.inline-tag-entry')!;

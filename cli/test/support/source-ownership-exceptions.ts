@@ -76,6 +76,7 @@ export const SOURCE_ACCESS_EXCEPTIONS: SourceAccessException[] = [
     assertExecutionCwd: {'fs.statSync': 1},
   }),
   ...permit('automation/execution.ts', 'Write private bounded process output, not authored instance records.', {
+    'AutomationRunner.execute': {'fs/promises.writeFile': 1},
     'AutomationRunner.execute.output': {'fs.createWriteStream': 1},
   }),
   ...permit('automation/models.ts', 'Inspect external executables/vendor settings and persist the private discovered-model cache.', {
@@ -97,15 +98,23 @@ export const SOURCE_ACCESS_EXCEPTIONS: SourceAccessException[] = [
     'RunStorage.removeEmpty': {'fs.readdirSync': 1, 'fs.rmdirSync': 1},
     'RunStorage.subdirs': {'fs.readdirSync': 1},
   }),
+  ...permit('automation/timeline.ts', 'Read private run output for a requested timeline entry.', {
+    output: {'fs.readFileSync': 1, 'core/managed-path.assertManagedPath': 1},
+  }),
   ...permit('automation/worker.ts', 'Check availability of the external macOS wake helper at worker startup.', {
     '<module>': {'fs.existsSync': 1},
   }),
-  ...permit('graphql/automation-prompts.ts', 'Read explicitly selected import/attachment bytes with size, UTF-8, regular-file, and containment guards; authored bodies use Store.', {
-    inlinePrompt: {'fs.openSync': 1, 'fs.fstatSync': 1, 'fs.readFileSync': 1, 'fs.closeSync': 1},
-    loadedPrompt: {'core/content-attachment.contentAttachmentPath': 1, 'fs.openSync': 1, 'fs.fstatSync': 1, 'fs.readFileSync': 1, 'fs.closeSync': 1},
+  ...permit('automation/execution.ts', 'Resolve the current instruction artifact in its owning instance immediately before launch.', {
+    launchPrompt: {'source/automation-prompt.readLaunchInstructions': 1},
+  }),
+  ...permit('graphql/automation-prompts.ts', 'Validate the primary text of the published artifact or pending import before authoring.', {
+    prepareAutomationPrompts: {'source/automation-prompt.readPromptContent': 1},
   }),
   ...permit('graphql/automation-prompts.ts', 'Preflight prompt creation before the owner mutation; the returned commit runs inside the same tracked mutation.', {
-    prepareAutomationPrompts: {'mcp/tools/artifact.prepareCreateArtifact': 1},
+    prepareAutomationPrompts: {'mcp/tools/artifact.prepareCreateArtifacts': 1},
+  }),
+  ...permit('graphql/mutation-references.ts', 'Resolve attachment refs against the same prospective inventory the artifact writer will save.', {
+    'MutationReferences.resolve': {'source/artifact-source.prospectiveArtifactAttachments': 1},
   }),
   ...permit('graphql/automation-runtime.ts', 'Read bounded private run logs through a verified descriptor.', {
     readAutomationLog: {'fs.openSync': 1, 'fs.fstatSync': 1, 'fs.readSync': 1, 'fs.closeSync': 1},
@@ -178,8 +187,9 @@ export const SOURCE_ACCESS_EXCEPTIONS: SourceAccessException[] = [
   }),
   ...permit('mcp/tools/artifact.ts', 'Request a prepared source mutation from Store and persist confirmed artifact effects through lifecycle.', {
     createArtifact: {'mcp/tools/artifact.prepareCreateArtifact': 1},
-    prepareCreateArtifact: {'source.prepareArtifactSource': 1},
-    'prepareCreateArtifact.commit': {'source.saveArtifact': 1, 'source.addIndexEntry': 1},
+    prepareCreateArtifact: {'mcp/tools/artifact.prepareCreateArtifacts': 1},
+    artifactDraft: {'source.prepareArtifactSource': 1},
+    'artifactDraft.commit': {'source.saveArtifact': 1, 'source.addIndexEntry': 1},
     updateArtifact: {'source.prepareArtifactSource': 1, 'source.saveArtifact': 1, 'source.refreshArtifactAttachments': 1, 'source.setIndexEntry': 1},
   }),
   ...permit('mcp/tools/capture.ts', 'Capture persistence preflight checks current paths/collisions and merges the selected weekly file; Store writes report confirmed effects through lifecycle.', {
@@ -188,7 +198,7 @@ export const SOURCE_ACCESS_EXCEPTIONS: SourceAccessException[] = [
     capture: {'source.assertMutationPaths': 1, 'source.saveEntry': 1, 'source.addIndexEntry': 1, 'mcp/tools/capture.resolveEntityRefs': 1},
   }),
   ...permit('mcp/tools/content-source.ts', 'Read an explicitly supplied Markdown import through a regular-file/UTF-8/size checked descriptor.', {
-    resolveMarkdownSource: {'fs.openSync': 1, 'fs.fstatSync': 1, 'fs.readFileSync': 1, 'fs.closeSync': 1},
+    readMarkdownSource: {'fs.openSync': 1, 'fs.fstatSync': 1, 'fs.readFileSync': 1, 'fs.closeSync': 1},
   }),
   ...permit('mcp/tools/instance.ts', 'Supply a pure manifest merge to Store; the source owner reads and persists under lifecycle tracking.', {
     updateInstance: {'source.editInstance': 1},

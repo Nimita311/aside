@@ -10,7 +10,7 @@ import { createArtifact } from '../src/mcp/tools/artifact.js';
 import { executeGraphQL } from '../src/graphql/schema.js';
 
 describe('code-formatted entity references', () => {
-  const handles = '#project/2026-10-10-example #action/2026-10-10-example';
+  const handles = 'aside:/project/2026-10-10-example aside:/action/2026-10-10-example';
 
   it.each([
     `\`${handles}\``,
@@ -27,7 +27,7 @@ describe('code-formatted entity references', () => {
   ])('keeps code examples out of inline relationships: %s', code => {
     const entry = {
       meta: { created: '2026-10-10T09:00', projects: ['explicit-project'], actions: ['explicit-action'] },
-      content: `${code}\nProse #project/real-project and #action/real-action.`,
+      content: `${code}\nProse aside:/project/real-project and aside:/action/real-action.`,
     };
     expect(entryEntityIds(entry, 'project')).toEqual(['explicit-project', 'real-project']);
     expect(entryEntityIds(entry, 'action')).toEqual(['explicit-action', 'real-action']);
@@ -48,10 +48,10 @@ describe('code-formatted entity references', () => {
   });
 
   it.each([
-    `Discussed work:\n    ${handles} #artifact/2026-10-10-example`,
-    `Discussed work:\n\t${handles} #artifact/2026-10-10-example`,
-    `First unmatched \`\n\n${handles} #artifact/2026-10-10-example\n\nLater unmatched \``,
-    `> First unmatched \`\n>\n> ${handles} #artifact/2026-10-10-example\n>\n> Later unmatched \``,
+    `Discussed work:\n    ${handles} aside:/artifact/2026-10-10-example`,
+    `Discussed work:\n\t${handles} aside:/artifact/2026-10-10-example`,
+    `First unmatched \`\n\n${handles} aside:/artifact/2026-10-10-example\n\nLater unmatched \``,
+    `> First unmatched \`\n>\n> ${handles} aside:/artifact/2026-10-10-example\n>\n> Later unmatched \``,
   ])('retains visible references in paragraph continuations and separate blocks: %s', content => {
     const entry = {meta: {created: '2026-10-10T09:00'}, content};
     expect(entryEntityIds(entry, 'project')).toEqual(['2026-10-10-example']);
@@ -61,13 +61,13 @@ describe('code-formatted entity references', () => {
 
   it('excludes escaped handles, external URI fragments, and independent link-label mentions while preserving tags', () => {
     const entry = {meta: {created: '2026-10-10T09:00', projects: ['tagged-project'], actions: ['tagged-action']}, content: [
-      '\\#project/literal-project \\#action/literal-action',
-      'https://outside.test/?target=#project/url-project',
-      'https://outside.test/?target=#action/url-action',
-      '[Label #project/label-project](https://outside.test/)',
-      '[Label #action/label-action](#project/linked-project)',
-      '[Action](#action/linked-action)',
-      '#project/bare-project, #action/bare-action.',
+      '\\aside:/project/literal-project \\aside:/action/literal-action',
+      'https://outside.test/?target=aside:/project/url-project',
+      'https://outside.test/?target=aside:/action/url-action',
+      '[Label aside:/project/label-project](https://outside.test/)',
+      '[Label aside:/action/label-action](aside:/project/linked-project)',
+      '[Action](aside:/action/linked-action)',
+      'aside:/project/bare-project, aside:/action/bare-action.',
     ].join('\n')};
     expect(entryEntityIds(entry, 'project')).toEqual(['tagged-project', 'linked-project', 'bare-project']);
     expect(entryEntityIds(entry, 'action')).toEqual(['tagged-action', 'linked-action', 'bare-action']);
@@ -104,21 +104,24 @@ describe('GraphQL reference consistency', () => {
     }, new Date(2026, 9, 10, 9));
     const project = context.createdProjectIds[0], action = context.createdActionIds[0];
     const literal = handleCapture(store, {description: 'Literal and external references', content: [
-      `\\#project/${project} \\#action/${action}`,
-      `https://outside.test/?target=#project/${project}`,
-      `https://outside.test/?target=#action/${action}`,
-      `[Label #project/${project}](https://outside.test/)`,
-      `[Label #action/${action}](https://outside.test/)`,
+      `\\aside:/project/${project} \\aside:/action/${action}`,
+      `https://outside.test/?target=aside:/project/${project}`,
+      `https://outside.test/?target=aside:/action/${action}`,
+      `[Label aside:/project/${project}](https://outside.test/)`,
+      `[Label aside:/action/${action}](https://outside.test/)`,
     ].join('\n')}, new Date(2026, 9, 10, 10));
-    const linked = handleCapture(store, {description: 'Visible references', content: `[Project](#project/${project}) and #action/${action}.`}, new Date(2026, 9, 10, 11));
+    const linked = handleCapture(store, {description: 'Visible references', content: `[Project](aside:/project/${project}) and aside:/action/${action}.`}, new Date(2026, 9, 10, 11));
     const data = await query(`{
-      project(id: "${project}") { entries { nodes { id } } backlinks { totalCount } }
-      action(id: "${action}") { entries { nodes { id } } backlinks { totalCount } }
+      project(id: "${project}") { entries { nodes { entry { id } relationships } } backlinks { totalCount } }
+      action(id: "${action}") { entries { nodes { entry { id } relationships } } backlinks { totalCount } }
       entry(id: "${literal.entryId}") { links { totalCount } }
     }`);
     expect(data.entry.links.totalCount).toBe(0);
     for (const record of [data.project, data.action]) {
-      expect(record.entries.nodes).toEqual([{id: linked.entryId}, {id: context.entryId}]);
+      expect(record.entries.nodes).toEqual([
+        {entry: {id: linked.entryId}, relationships: ['MENTIONED']},
+        {entry: {id: context.entryId}, relationships: ['TAGGED']},
+      ]);
       expect(record.backlinks.totalCount).toBe(1);
     }
     expect(validate(dir).checks.find(check => check.name === 'Inline mentions reference existing entities')?.passed).toBe(true);
@@ -132,27 +135,27 @@ describe('GraphQL reference consistency', () => {
     }, new Date(2026, 9, 10, 9));
     const project = context.createdProjectIds[0], action = context.createdActionIds[0];
     const literal = handleCapture(store, {
-      content: `\`#project/${project}\` and \`#action/${action}\`.\n\`#project/missing-project\` and \`#action/missing-action\`.`,
+      content: `\`aside:/project/${project}\` and \`aside:/action/${action}\`.\n\`aside:/project/missing-project\` and \`aside:/action/missing-action\`.`,
       description: 'Literal references',
     }, new Date(2026, 9, 10, 10));
     const tagged = handleCapture(store, {
-      content: `\`#project/${project}\` and \`#action/${action}\`.`, description: 'Explicit tags',
+      content: `\`aside:/project/${project}\` and \`aside:/action/${action}\`.`, description: 'Explicit tags',
       projects: [project], actions: [action],
     }, new Date(2026, 9, 10, 11));
     const inlineCheck = () => validate(dir).checks.find(check => check.name === 'Inline mentions reference existing entities')!;
     expect(inlineCheck().passed).toBe(true);
 
     const entries = await query(`{
-      project(id: "${project}") { entries { nodes { id } } }
-      action(id: "${action}") { entries { nodes { id } } }
+      project(id: "${project}") { entries { nodes { entry { id } relationships } } }
+      action(id: "${action}") { entries { nodes { entry { id } relationships } } }
     }`);
     for (const record of [entries.project, entries.action]) {
-      expect(record.entries.nodes.map((node: any) => node.id)).toEqual([tagged.entryId, context.entryId]);
-      expect(record.entries.nodes.map((node: any) => node.id)).not.toContain(literal.entryId);
+      expect(record.entries.nodes.map((node: any) => node.entry.id)).toEqual([tagged.entryId, context.entryId]);
+      expect(record.entries.nodes.map((node: any) => node.entry.id)).not.toContain(literal.entryId);
     }
 
     const prose = handleCapture(store, {
-      content: `See #project/${project} and #action/${action}; #project/missing-project and #action/missing-action.`,
+      content: `See aside:/project/${project} and aside:/action/${action}; aside:/project/missing-project and aside:/action/missing-action.`,
       description: 'Authored references',
     }, new Date(2026, 9, 10, 12));
     const after = await query(`{
@@ -162,8 +165,8 @@ describe('GraphQL reference consistency', () => {
     expect(after.project.entries.totalCount).toBe(1);
     expect(after.action.entries.totalCount).toBe(1);
     expect(inlineCheck()).toMatchObject({passed: false, details: [
-      expect.stringContaining('references missing project #project/missing-project'),
-      expect.stringContaining('references missing action #action/missing-action'),
+      expect.stringContaining('references missing project aside:/project/missing-project'),
+      expect.stringContaining('references missing action aside:/action/missing-action'),
     ]});
   });
 
@@ -171,10 +174,10 @@ describe('GraphQL reference consistency', () => {
     const bodyArtifact = createArtifact(store, {name: 'Body artifact', description: 'Body source', body: 'Instructions'}).id;
     const contextArtifact = createArtifact(store, {name: 'Context artifact', description: 'Context source', body: 'Supporting context'}).id;
     const context = handleCapture(store, {
-      content: `Define the repeating task using #artifact/${contextArtifact}.`, description: 'Recurring context',
+      content: `Define the repeating task using aside:/artifact/${contextArtifact}.`, description: 'Recurring context',
       projects: [{name: 'Project', description: 'Task project'}],
       actions: [{
-        name: 'Task', description: 'Recurring task', body: `Read #artifact/${bodyArtifact}.`,
+        name: 'Task', description: 'Recurring task', body: `Read aside:/artifact/${bodyArtifact}.`,
         recurrence: [{dtstart: '2099-01-01', rrule: 'FREQ=DAILY'}],
       }],
     });
@@ -208,7 +211,7 @@ describe('GraphQL reference consistency', () => {
     expect(projection.artifacts.totalCount).toBe(2);
     expect(projection.bodyArtifact).toMatchObject({totalCount: 1, nodes: [{id: bodyArtifact}]});
     expect(projection.contextArtifact).toMatchObject({totalCount: 1, offset: 0, count: 1, nodes: [{id: contextArtifact}]});
-    expect(data.bodyArtifact.backlinks.nodes).toEqual([{handle: `#action/${template}`}]);
+    expect(data.bodyArtifact.backlinks.nodes).toEqual([{handle: `aside:/action/${template}`}]);
     expect(data.bodyArtifact.actions.nodes).toEqual([{id: template}]);
     expect(store.getRelations()).toBe(relations);
     expect([...relations.artifactBacklinks]).toEqual(before.backlinks);
@@ -218,50 +221,50 @@ describe('GraphQL reference consistency', () => {
 
   it('does not pair unmatched inline backticks across separate entry bodies', () => {
     handleCapture(store, {
-      content: '#project/missing-project `', description: 'One unmatched backtick',
+      content: 'aside:/project/missing-project `', description: 'One unmatched backtick',
     }, new Date(2026, 9, 10, 9));
     handleCapture(store, {
-      content: '` #action/missing-action', description: 'Another unmatched backtick',
+      content: '` aside:/action/missing-action', description: 'Another unmatched backtick',
     }, new Date(2026, 9, 10, 10));
     const check = validate(dir).checks.find(check => check.name === 'Inline mentions reference existing entities');
     expect(check).toMatchObject({passed: false, details: expect.arrayContaining([
-      expect.stringContaining('references missing project #project/missing-project'),
-      expect.stringContaining('references missing action #action/missing-action'),
+      expect.stringContaining('references missing project aside:/project/missing-project'),
+      expect.stringContaining('references missing action aside:/action/missing-action'),
     ])});
     expect(check!.details).toHaveLength(2);
   });
 
   it('validates visible references on indented continuations and between unmatched paragraph delimiters', () => {
     handleCapture(store, {
-      content: 'Discussed work:\n    #project/missing-project\n\nFirst unmatched `\n\n#action/missing-action\n\nLater unmatched `',
+      content: 'Discussed work:\n    aside:/project/missing-project\n\nFirst unmatched `\n\naside:/action/missing-action\n\nLater unmatched `',
       description: 'Visible references',
     }, new Date(2026, 9, 10, 9));
     const check = validate(dir).checks.find(check => check.name === 'Inline mentions reference existing entities');
     expect(check).toMatchObject({passed: false, details: expect.arrayContaining([
-      expect.stringContaining('references missing project #project/missing-project'),
-      expect.stringContaining('references missing action #action/missing-action'),
+      expect.stringContaining('references missing project aside:/project/missing-project'),
+      expect.stringContaining('references missing action aside:/action/missing-action'),
     ])});
     expect(check!.details).toHaveLength(2);
   });
 
   it('validates explicit tags separately without treating metadata examples as inline prose', () => {
     const captured = handleCapture(store, {
-      content: '`#project/code-example` and `#action/code-example`', description: 'Literal examples',
+      content: '`aside:/project/code-example` and `aside:/action/code-example`', description: 'Literal examples',
     }, new Date(2026, 9, 10, 9));
     const file = store.getEntryFile(captured.entryId)!;
     writeFileSync(file, readFileSync(file, 'utf8').replace(`created: ${captured.entryId}`, [
       `created: ${captured.entryId}`,
       'projects: [missing-project-tag]',
       'actions: [missing-action-tag]',
-      'custom_example: "#project/metadata-example #action/metadata-example"',
+      'custom_example: "aside:/project/metadata-example aside:/action/metadata-example"',
     ].join('\n')));
     const checks = validate(dir).checks;
     expect(checks.find(check => check.name === 'Inline mentions reference existing entities')).toMatchObject({passed: true, details: []});
     expect(checks.find(check => check.name === 'Referenced projects have files')).toMatchObject({passed: false, details: [
-      expect.stringContaining(`#entry/${captured.entryId} references missing project missing-project-tag`),
+      expect.stringContaining(`aside:/entry/${captured.entryId} references missing project missing-project-tag`),
     ]});
     expect(checks.find(check => check.name === 'Referenced actions have files')).toMatchObject({passed: false, details: [
-      expect.stringContaining(`#entry/${captured.entryId} references missing action missing-action-tag`),
+      expect.stringContaining(`aside:/entry/${captured.entryId} references missing action missing-action-tag`),
     ]});
   });
 });

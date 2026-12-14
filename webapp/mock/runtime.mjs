@@ -35,6 +35,7 @@ function queryStore({store: core, root, snapshot, attachmentFiles, referenceRoot
   return {
     getDataDir: () => root,
     getInstance: () => snapshot.instance,
+    getLocalResourceAuthority: () => snapshot.instance?.manifest.id,
     getIssues: () => core.getIssues(),
     getRelations: () => core.cachedRelations(),
     getEntries: () => core.getEntries(),

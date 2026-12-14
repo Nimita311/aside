@@ -28,7 +28,7 @@ describe('explicit regex and semantic GraphQL retrieval', () => {
     handleCapture(store, {content: 'We agreed to finish the sketch in silence.', description: 'Silent ending'}, new Date(2026, 9, 20, 10));
     entry = store.getEntries()[0].meta.created;
     semanticSearch = vi.fn(async () => ({model: 'test-embedding', indexedChunks: 1,
-      hits: [{kind: 'entry' as const, id: entry, handle: `#entry/${entry}`, name: 'Silent ending',
+      hits: [{kind: 'entry' as const, id: entry, handle: `aside:/entry/${entry}`, name: 'Silent ending',
         description: 'Silent ending', snippet: 'finish the sketch in silence', score: 1 / 61}]}));
     matcher.match.mockClear();
   });
@@ -61,10 +61,10 @@ describe('explicit regex and semantic GraphQL retrieval', () => {
       model indexedChunks hits {kind id handle snippet score record {__typename handle filePath ... on Entry {content}}}
     }}`, {query: text});
     expect(result.errors).toBeUndefined();
-    expect(semanticSearch).toHaveBeenCalledWith(store, {query: text, first: 5}, {signal: expect.any(AbortSignal), allowedHandles: [`#entry/${entry}`], offset: 0});
+    expect(semanticSearch).toHaveBeenCalledWith(store, {query: text, first: 5}, {signal: expect.any(AbortSignal), allowedHandles: [`aside:/entry/${entry}`], offset: 0});
     expect(matcher.match).not.toHaveBeenCalled();
     expect(result.data).toMatchObject({search: {model: 'test-embedding', indexedChunks: 1,
-      hits: [{kind: 'ENTRY', id: entry, handle: `#entry/${entry}`, record: {__typename: 'Entry', content: 'We agreed to finish the sketch in silence.'}}]}});
+      hits: [{kind: 'ENTRY', id: entry, handle: `aside:/entry/${entry}`, record: {__typename: 'Entry', content: 'We agreed to finish the sketch in silence.'}}]}});
   });
 
   it('reports semantic unavailability without running a regex fallback', async () => {

@@ -8,7 +8,7 @@
 | Select an existing instance | `Mutation.selectInstance` |
 | Create an instance | `Mutation.createInstance`, `CreateInstanceInput` |
 | Read selected identity, effective settings, instructions, and validation | `Query.activeInstance`; null when no valid selection |
-| Distinguish session selection from discovery membership | `Instance.active`, `Instance.workspace` |
+| Distinguish session selection from discovery membership | `Instance.active`, `Instance.inWorkspace` |
 | Edit name, description, instructions, settings, or automations | `Mutation.updateInstance`, `UpdateInstanceInput` |
 
 - Prefer one instance unless lasting separation is wanted.

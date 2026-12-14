@@ -166,22 +166,22 @@ describe('automation schedules', () => {
     expect(() => compileSchedule({ rrule: 'FREQ=DAILY', dtstart: '2026-02-30T12:00' })).toThrow();
   });
   it.each([
-    'Do this', '', ' ', '#artifact/not-an-id', '#artifact/2026-02-30-instructions',
-    '#artifact/2026-10-08-instructions/prompt.md', '#artifact/2026-10-08-instructions/../secret',
-    '#artifact/2026-10-08-instructions\0', {artifact: '#artifact/2026-10-08-instructions'}, null, 123,
+    'Do this', '', ' ', 'aside:/artifact/not-an-id', 'aside:/artifact/2026-02-30-instructions',
+    'aside:/artifact/2026-10-08-instructions/prompt.md', 'aside:/artifact/2026-10-08-instructions/../secret',
+    'aside:/artifact/2026-10-08-instructions\0', {artifact: 'aside:/artifact/2026-10-08-instructions'}, null, 123,
   ])('rejects prompts other than direct primary artifact handles: %j', prompt => {
     expect(() => validateDefinition({schedule: {at: '2099-01-01T00:00:00Z'}, run: {model: 'external', prompt}})).toThrow(/run.prompt/);
   });
   it('validates model selectors without requiring installed or currently available models', () => {
     const schedule = { at: '2026-10-10T12:00Z' };
     for (const model of ['CODEX_CURRENT_ID', 'CLAUDE_SONNET', 'digest', '_external', 'constructor']) {
-      expect(validateDefinition({ schedule, run: { model, prompt: '#artifact/2026-10-08-instructions' } }).run).toEqual({ model, prompt: '#artifact/2026-10-08-instructions' });
+      expect(validateDefinition({ schedule, run: { model, prompt: '2026-10-08-instructions' } }).run).toEqual({ model, prompt: '2026-10-08-instructions' });
     }
     for (const model of ['', ' ', 'gpt-6.1-sol', '__private', 'true', 'false', 'null', {}, 123]) {
-      expect(() => validateDefinition({ schedule, run: { model, prompt: '#artifact/2026-10-08-instructions' } })).toThrow();
+      expect(() => validateDefinition({ schedule, run: { model, prompt: '2026-10-08-instructions' } })).toThrow();
     }
-    expect(() => validateDefinition({ schedule, run: { script: 'echo', model: 'digest', prompt: '#artifact/2026-10-08-instructions' } })).toThrow(/exactly one/);
-    expect(() => validateDefinition({ schedule, run: { agent: 'digest', prompt: '#artifact/2026-10-08-instructions' } })).toThrow();
+    expect(() => validateDefinition({ schedule, run: { script: 'echo', model: 'digest', prompt: '2026-10-08-instructions' } })).toThrow(/exactly one/);
+    expect(() => validateDefinition({ schedule, run: { agent: 'digest', prompt: '2026-10-08-instructions' } })).toThrow();
   });
   it('accepts named built-in choices or custom stdin CLIs and rejects ambiguous or reserved names', () => {
     const models = { writing: { model: 'CLAUDE_SONNET' }, external: { command: './my-agent', args: ['run', 'a b'] } };

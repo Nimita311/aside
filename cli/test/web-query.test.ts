@@ -12,6 +12,7 @@ import { WEB_QUERY_MAX_RESPONSE_BYTES, WEB_QUERY_TIMEOUT_MS } from '../src/core/
 const rejected = (query: string, variables?: Record<string, unknown>) => {
   const prepared = prepareWebQuery({ query, variables });
   expect('result' in prepared).toBe(true);
+  if ('result' in prepared) expect(prepared.result.extensions).toEqual({complete: false, diagnostics: [], mutations: [], defaultProjectionRanges: []});
   return 'result' in prepared ? JSON.stringify(prepared.result.errors) : '';
 };
 describe('webpage GraphQL policy', () => {
@@ -22,10 +23,30 @@ describe('webpage GraphQL policy', () => {
     } fragment Item on Action { id name status }` });
     expect('args' in prepared).toBe(true);
   });
+  it('budgets null page limits exactly like the omitted default on records and search', () => {
+    const query = `query($limit: Int) {
+      projects(limit: $limit) { nodes { actions(limit: null) { nodes { id name } } } }
+      search(limit: null) { nodes { record { id } } }
+    }`;
+    expect(prepareWebQuery({query, variables: {limit: null}})).toHaveProperty('args');
+    expect(rejected('{ projects(limit:null) { nodes { actions(limit:100) { nodes { id name body status handle } } } } }')).toContain('budget');
+  });
+  it('allows typed entry relationships in both directions', () => {
+    const prepared = prepareWebQuery({ query: `{
+      entry(id: "e") {
+        projects(relationship: TAGGED) { nodes { relationships project { id } } }
+        actions(relationship: MENTIONED) { nodes { relationships action { id } } }
+      }
+      project(id: "p") { entries { nodes { relationships entry { id } } } }
+      action(id: "a") { entries { nodes { relationships entry { id } } } }
+    }` });
+    expect(prepared).toHaveProperty('args');
+  });
   it.each(['{ instances { id } }', '{ activeInstance { id } }', '{ __schema { types { name } } }',
     '{ geocodeAddress(input:{query:"10 Downing Street, London, UK"}) {status} }',
     '{ __type(name:"Action") { name } }', '{ project(id:"x") { automations { nodes { name } } } }',
     '{ projects { nodes { automationLog { nodes { id } } } } }',
+    '{ entry(id:"e") { projects { nodes { project { automations { totalCount } } } } } }',
     'query { hidden: activeInstance @skip(if:true) { execution { models { name } } } }',
     'query { projects { nodes { ...Runtime } } } fragment Runtime on Project { jobs: automations { totalCount } }'])('rejects privileged selections: %s', query => {
     expect(rejected(query)).toMatch(/unavailable|Cannot query field/);

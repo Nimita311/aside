@@ -9,27 +9,27 @@ Aside turns conversations into plain text records for recall, planning, and deli
 
 ## Records
 
-| Record | Purpose | Handle |
+| Record | Purpose | Markdown URL |
 | --- | --- | --- |
-| Entry | Time-bound context; chronological history. | `#entry/id` |
-| Project | A theme with current, durable facts. | `#project/id` |
-| Action | Work: deadlines express urgency; schedules commit time. | `#action/id` |
-| Artifact | Independent content maintained in place. | `#artifact/id` |
+| Entry | Time-bound context; chronological history. | `aside:/entry/id` |
+| Project | A theme with current, durable facts. | `aside:/project/id` |
+| Action | Work: deadlines express urgency; schedules commit time. | `aside:/action/id` |
+| Artifact | Independent content maintained in place. | `aside:/artifact/id` |
 
-Record ID inputs use bare IDs, without the handle prefix.
+Typed record ID inputs use bare IDs. URLs in prose resolve in the source instance.
+Use `aside://<instance-id>/…` to name a target in another instance.
 
 ## Relationships
 
 | Relationship | Source |
 | --- | --- |
-| Entry → Project / Action | Authoritative entry tags. |
-| Project / Action → Entry | Entry tags or mentions in entry content. |
+| Entry ↔ Project / Action | Entry tags or mentions in entry content. Only tags establish membership. |
 | Project — Action | Shared entry tags; recurring occurrences also inherit their template's projects. |
 | Project — Project | Authored directional links. |
 | Any record — Artifact | Inline references to the artifact or its attachments. |
 
-Relationships are many-to-many. Other inline handles are cross-references,
-not entry tags.
+Relationships are many-to-many. Use metadata for entry tags and links in prose
+for cross-references.
 
 ## Start
 

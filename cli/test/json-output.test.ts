@@ -102,7 +102,7 @@ describe('CLI JSON output', () => {
     }
   });
   it('preserves artifact content blocks and parse issues without parsing their text', async () => {
-    const text = '1 of 1\noffset: 0\nlimit: 20\nnext_offset: null\n\n#artifact/2026-10-05-brief — Brief';
+    const text = '1 of 1\noffset: 0\nlimit: 20\nnext_offset: null\n\naside:/artifact/2026-10-05-brief — Brief';
     const output = JSON.parse(await runArtifact(['query', '--json'], work, async () => ({ text, issues: [] })));
     expect(output.data).toEqual({ content: [{ type: 'text', text }], issues: [] });
     expect(await runArtifact(['query'], work, async () => ({ text, issues: [] }))).toBe(text);

@@ -51,7 +51,7 @@ function fixture() {
   return {state, store, service, indexRoot, documents, queries, resolveGeneration};
 }
 
-const fruitHit = {handle: '#project/fruit', score: 1};
+const fruitHit = {handle: 'aside:/project/fruit', score: 1};
 
 describe('lifecycle-owned pinned model generations', () => {
   it('rebuilds legacy alias vectors even when their certificate claims the current digest', async () => {

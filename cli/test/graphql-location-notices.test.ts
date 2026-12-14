@@ -10,8 +10,8 @@ import {executeGraphQLWithOwner as executeGraphQL, type MutationRunner} from './
 import {hasGraphQLProblems} from '../src/graphql/results.js';
 import * as locations from '../src/core/location-reference.js';
 
-const postal = '#location/?postal=10%20Downing%20Street/London/SW1A%202AA/United%20Kingdom/';
-const combined = '#location/?geo=51.5034,-0.1276&postal=10%20Downing%20Street/London/SW1A%202AA/United%20Kingdom/';
+const postal = 'aside:/location/?postal=10%20Downing%20Street/London/SW1A%202AA/United%20Kingdom/';
+const combined = 'aside:/location/?geo=51.5034,-0.1276&postal=10%20Downing%20Street/London/SW1A%202AA/United%20Kingdom/';
 
 describe('nonfatal postal-only location write notices', () => {
   let directory: string;
@@ -57,7 +57,7 @@ describe('nonfatal postal-only location write notices', () => {
     const id = (result.data!.capture as any).entry.id;
     const value = receipt(result);
     expect(value.changes).toEqual(expect.arrayContaining([expect.objectContaining({kind: 'entry', id, effect: 'CREATED'})]));
-    expect(value.notices).toEqual([{code: 'location_geo_missing', recordHandle: `#entry/${id}`, handle: postal,
+    expect(value.notices).toEqual([{code: 'location_geo_missing', recordHandle: `aside:/entry/${id}`, handle: postal,
       message: expect.stringContaining('geocodeAddress whenever possible')}]);
     expect(entry(id).content).toBe(`Meet at ${postal}.`);
     expect(geocodeAddress).not.toHaveBeenCalled();
@@ -72,8 +72,8 @@ describe('nonfatal postal-only location write notices', () => {
   });
 
   it('deduplicates the same saved record and handle, ignoring code, escaped text and Markdown display labels', async () => {
-    const other = '#location/?postal=1%20Main%20Street/Springfield/US/';
-    const literal = '#location/?postal=Literal%20Address/US/';
+    const other = 'aside:/location/?postal=1%20Main%20Street/Springfield/US/';
+    const literal = 'aside:/location/?postal=Literal%20Address/US/';
     const content = [postal, postal, `[Office](${postal})`, `[Other office][other]`,
       '`' + literal + '`', '\\' + literal, `[${literal}](https://example.com)`,
       '```text\n' + literal + '\n```', `[${literal}][outside]`,
@@ -84,7 +84,7 @@ describe('nonfatal postal-only location write notices', () => {
   });
 
   it('omits advisory fields for geocoded mentions and literal postal examples', async () => {
-    const content = [combined, '#location/?geo=51.5034,-0.1276', '`' + postal + '`',
+    const content = [combined, 'aside:/location/?geo=51.5034,-0.1276', '`' + postal + '`',
       '\\' + postal, `[${postal}](https://example.com)`].join(' ');
     const value = receipt(await capture(content));
     expect(value).not.toHaveProperty('notices');
@@ -116,14 +116,14 @@ describe('nonfatal postal-only location write notices', () => {
     }, {mutate, geocodeAddress});
     const payload = linked.data!.capture as any;
     expect(receipt(linked).notices.map((notice: any) => notice.recordHandle).sort()).toEqual([
-      `#project/${payload.createdProjects[0].id}`, `#action/${payload.createdActions[0].id}`,
+      `aside:/project/${payload.createdProjects[0].id}`, `aside:/action/${payload.createdActions[0].id}`,
     ].sort());
 
     const artifact = await executeGraphQL(store, 'mutation', {
       document: 'mutation($body:String!){createArtifact(input:{name:"Venue details",description:"Venue details",body:$body}){artifact{id}}}',
       variables: {body: postal},
     }, {mutate, geocodeAddress});
-    expect(receipt(artifact).notices[0].recordHandle).toBe(`#artifact/${(artifact.data!.createArtifact as any).artifact.id}`);
+    expect(receipt(artifact).notices[0].recordHandle).toBe(`aside:/artifact/${(artifact.data!.createArtifact as any).artifact.id}`);
     expect(geocodeAddress).not.toHaveBeenCalled();
   });
 

@@ -29,7 +29,7 @@ query work budget fails with guidance to narrow it.
 
 Use `scheduledFrom` with `SCHEDULED_ASC` for upcoming work, and set `scheduledTo`
 when reviewing deadlines. Use `Query.search` for unrestricted saved-record
-lookups. Unsaved occurrences have null `created`, do not match created filters,
+lookups. Unsaved occurrences have null `createdAt`, do not match created filters,
 and sort after saved rows in both created orders.
 
 | Action shape | Recurrence | Occurrence | Lifecycle |
@@ -103,14 +103,14 @@ query Templates {
 `occurrence: {projected: true}` matches only unsaved projections,
 and `occurrence: {projected: false}` matches saved occurrences. Use `not` with
 the projected predicate to exclude projections while keeping ordinary actions
-and templates. `template` narrows occurrences to one saved template ID.
+and templates. `templateId` narrows occurrences to one saved template ID.
 Malformed recurrence appears in response diagnostics and makes `extensions.complete`
 false; check it before claiming full coverage or absence.
 
 ## Create or change work
 
 - For a scheduled action with a target calendar, its deadline, description, and body become event notes; include references useful when performing the work.
-- Set its primary location with `location`, one bare `#location/?` handle. It synchronizes to Calendar only; clearing it clears the event location, and Calendar location edits are not imported.
+- Set its primary location with `location`, one bare `aside:/location/?` URL. It synchronizes to Calendar only. Clearing it clears the event location, and Calendar location edits are not imported.
 - Create new actions or templates in entry context. Find a fitting open project; clarify uncertain fit or leave the entry untagged.
 - Routine edits need no entry. Offer to capture a meaningful check-in or decision separately.
 
@@ -145,7 +145,7 @@ Use `recurrence: []` instead to create a dormant template.
 ```graphql
 mutation CreateTemplate($start: String!) {
   capture(input: {
-    content: "Review finances every Friday."
+    body: "Review finances every Friday."
     description: "Weekly finances review"
     actions: [{create: {
       name: "Review finances"
@@ -195,17 +195,15 @@ do not reconstruct it from a displayed date.
 
 Occurrences materialize only on edit. Updating a listed projection ID through
 `Mutation.updateAction` materializes that occurrence automatically.
-Use the saved action ID and handle returned by that edit for subsequent action
-operations and durable links; the earlier projected ID no longer names that row.
-`Mutation.updateOccurrence` also accepts the exact returned `template.id` and
-`original`; `Occurrence` describes immutable provenance and current projected
-state. Occurrences inherit their template's live project associations:
+Use the returned saved action ID for subsequent action operations.
+For `Mutation.updateOccurrence`, copy `template.id` to `UpdateOccurrenceInput.templateId`
+and pass `original` unchanged. Occurrences inherit their template's live project associations:
 `Action.projects`. Projections also inherit the template's artifact context
 without creating persistent entry tags or artifact backlinks.
 
-Exact projected IDs resolve independently of collection ranges and their handles
-are transient. Copy the returned occurrence identity for an explicit occurrence edit;
-use the resulting saved action handle for durable links.
+Exact projected IDs resolve independently of collection ranges. An occurrence
+URL such as `aside:/action/<template-id>/occurrence/<original>` follows the
+original slot through materialization and rescheduling.
 
 ## Calendar behavior and status
 

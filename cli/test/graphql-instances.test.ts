@@ -10,6 +10,8 @@ import { InstanceSession, type InstanceBackend } from '../src/mcp/instance-sessi
 import { Store } from '../src/source/store.js';
 import { handleUpdateInstance } from '../src/mcp/tools/instance.js';
 import {createArtifact} from '../src/mcp/tools/artifact.js';
+import {handleCapture} from '../src/mcp/tools/capture.js';
+import {projectionId} from '../src/core/recurrence.js';
 import type {InstanceRecord, ParseResult} from '../src/core/types.js';
 import {lifecycleMetadataFixture} from './lifecycle-metadata-fixture.js';
 
@@ -99,7 +101,7 @@ describe('GraphQL instance operations', () => {
     const activeStore = new Store(active), otherStore = new Store(other);
     const artifact = createArtifact(otherStore, {name: 'Instructions', description: 'Prompt', body: 'Loaded prompt'}, new Date(2026, 9, 2, 10));
     handleUpdateInstance(otherStore, {automations: {digest: {schedule: {at: '2099-01-01T00:00:00Z'},
-      run: {model: 'CUSTOM', prompt: `#artifact/${artifact.id}`}}}});
+      run: {model: 'CUSTOM', prompt: `${artifact.id}`}}}});
     const file = otherStore.getArtifactFile(artifact.id)!;
     writeFileSync(file, readFileSync(file, 'utf8').replace('Loaded prompt', 'External prompt'));
     const registry = new InstanceRegistry([active, other]); registry.activate(active);
@@ -131,6 +133,77 @@ describe('GraphQL instance operations', () => {
       expect(close).not.toHaveBeenCalled();
       expect(access.violations).toEqual([]);
     } finally {access.reset(); rebuild.mockRestore(); close.mockRestore(); activeStore.close(); otherStore.close();}
+  });
+
+  it.each(['same IDs', 'missing IDs', 'no selection'])('resolves nested projections in their owning instance with %s', async scenario => {
+    const directory = root(), selected = join(directory, 'selected'), other = join(directory, 'other');
+    init(selected, {name: 'Selected', description: 'Selected'});
+    init(other, {name: 'Other', description: 'Other'});
+    const selectedStore = new Store(selected), otherStore = new Store(other);
+    const now = new Date(2026, 9, 2, 10), original = '2099-01-01';
+    const seed = (store: Store, label: string) => {
+      const artifact = createArtifact(store, {name: 'Guide', description: label, body: label}, now);
+      const {createdActionIds: [template]} = handleCapture(store, {
+        content: 'Context', description: label, projects: [{name: label, description: label}],
+        actions: [{name: 'Routine', description: label, body: `aside:/artifact/${artifact.id}`,
+          recurrence: [{dtstart: original, rrule: 'FREQ=DAILY;COUNT=1'}]}],
+      }, now);
+      return {template, artifact};
+    };
+    try {
+      const {template, artifact} = seed(otherStore, 'Other');
+      if (scenario === 'same IDs') expect(seed(selectedStore, 'Selected').template).toBe(template);
+      handleUpdateInstance(otherStore, {automations: {digest: {schedule: {at: '2099-01-01T00:00:00Z'},
+        run: {model: 'CUSTOM', prompt: artifact.id}}}});
+      const registry = new InstanceRegistry([selected, other]);
+      if (scenario !== 'no selection') registry.activate(selected);
+      const session = new InstanceSession(registry, lifecycleOperationsFixture({knownInstances: async () => [selected, other], issues: async () => []}), [], false);
+      const id = projectionId({template, original});
+      const result = await executeGraphQL(scenario === 'no selection' ? noRecords : selectedStore, 'query', {
+        document: `query($id: ID!, $date: Date!) {
+          instances { path automations { nodes { execution { instructionArtifact {
+            exact: actions(where: {ids: [$id]}) { nodes { ...context } }
+            range: actions(where: {scheduledFrom: $date, scheduledTo: $date}) { nodes { ...context } }
+          } } } } }
+        }
+        fragment context on Action {
+          id occurrence { projected template { description } }
+          projects { nodes { name } }
+          links { nodes { description } }
+        }`, variables: {id, date: original},
+      }, {instances: session, resolveStore: path => path === other ? otherStore : undefined, loadedInstance: storeMetadata(selectedStore, otherStore)});
+      expect(result.errors).toBeUndefined();
+      expect(result.extensions.diagnostics).toEqual([]);
+      const page = {nodes: [{id, occurrence: {projected: true, template: {description: 'Other'}},
+        projects: {nodes: [{name: 'Other'}]}, links: {nodes: [{description: 'Other'}]}}]};
+      const owner = result.data.instances.find((instance: any) => instance.path === other);
+      expect(owner.automations.nodes[0].execution.instructionArtifact).toEqual({exact: page, range: page});
+    } finally {selectedStore.close(); otherStore.close();}
+  });
+
+  it('follows an occurrence URL through inherited links without creating projected backlinks', async () => {
+    const path = root();
+    init(path, {name: 'Links', description: 'Links'});
+    const store = new Store(path);
+    try {
+      const target = createArtifact(store, {name: 'Guide', description: 'Guide', body: 'Instructions'});
+      const original = '2099-01-01';
+      const {createdActionIds: [template]} = handleCapture(store, {
+        content: 'Context', description: 'Context',
+        actions: [{name: 'Routine', description: 'Routine', body: `aside:/artifact/${target.id}`,
+          recurrence: [{dtstart: original, rrule: 'FREQ=DAILY;COUNT=1'}]}],
+      });
+      const source = createArtifact(store, {name: 'Source', description: 'Source', body: `aside:/action/${template}/occurrence/${original}`});
+      const result = await executeGraphQL(store, 'query', {
+        document: `query($id: ID!) {
+          artifact(id: $id) { links { nodes { id links { nodes { id backlinks { nodes { id } } } } } } }
+        }`, variables: {id: source.id},
+      });
+      expect(result.errors).toBeUndefined();
+      expect(result.extensions.diagnostics).toEqual([]);
+      expect(result.data.artifact.links.nodes).toEqual([{id: projectionId({template, original}),
+        links: {nodes: [{id: target.id, backlinks: {nodes: [{id: template}]}}]}}]);
+    } finally {store.close();}
   });
 
   it('fails missing lifecycle metadata explicitly without reopening an existing manifest', async () => {
@@ -295,7 +368,7 @@ describe('GraphQL instance operations', () => {
     }, { instances: session, loadedInstance: metadata.loadedInstance });
     expect(result.data).toEqual({first: {error: null}, failed: null, createInstance: null});
     expect(result.errors).toHaveLength(2);
-    expect(result.extensions!.mutations).toEqual([{operation: 'selectInstance', error: null, changes: []}]);
+    expect(result.extensions!.mutations).toEqual([{operation: 'selectInstance', responseKey: 'first', error: null, changes: []}]);
     expect(registry.activeInstance).toBe(existing);
     expect(existsSync(created)).toBe(false);
   });

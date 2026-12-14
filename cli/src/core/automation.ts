@@ -1,6 +1,7 @@
 import { AUTOMATION_DEFAULT_TIMEOUT, AUTOMATION_MAX_TIMER_MS } from './system-config.js';
 import type { IssueLog } from './coerce.js';
-import { assertArtifactId, parseArtifactHandle } from './artifact-reference.js';
+import { assertArtifactId } from './artifact-reference.js';
+import { NAMED_RESOURCE_ID } from './resource-url.js';
 
 export type AutomationSchedule =
   | { cron: string; timezone?: string }
@@ -15,10 +16,21 @@ export interface AutomationDefinition {
   enabled?: boolean;
   timeout?: string;
   overlap?: 'latest' | 'skip';
+  resultProjects?: string[];
 }
 // Preserve declarations, including invalid siblings, across ordinary record edits.
 // The execution worker validates each declaration independently before arming it.
 export type AutomationDeclarations = Record<string, unknown>;
+
+// An unrelated declaration error must not hide references in the saved list.
+export function* resultProjectReferences(declarations?: AutomationDeclarations) {
+  for (const [name, job] of Object.entries(declarations ?? {})) {
+    if (!job || typeof job !== 'object' || !('resultProjects' in job) || !Array.isArray(job.resultProjects)) continue;
+    for (const id of job.resultProjects) {
+      if (typeof id === 'string') yield {field: `automations.${name}.resultProjects`, id};
+    }
+  }
+}
 
 export function automationName(key: string): string {
   try {
@@ -75,12 +87,11 @@ export function namedModel(config: ExecutionConfig, name: string): ModelDefiniti
   return config.models && Object.hasOwn(config.models, name) ? config.models[name] : undefined;
 }
 export function assertArtifactPrompt(value: unknown, field = 'run.prompt'): asserts value is string {
-  if (typeof value !== 'string') throw new Error(`${field} must be a primary artifact handle (#artifact/YYYY-MM-DD-slug)`);
-  text(value, field);
-  const ref = parseArtifactHandle(value);
-  if (!ref || ref.filename !== undefined) throw new Error(`${field} must be a primary artifact handle (#artifact/YYYY-MM-DD-slug)`);
-  try { assertArtifactId(ref.id); }
-  catch { throw new Error(`${field} must be a primary artifact handle (#artifact/YYYY-MM-DD-slug)`); }
+  if (typeof value === 'string') {
+    try { assertArtifactId(value); return; }
+    catch { /* Report the field's expected representation below. */ }
+  }
+  throw new Error(`${field} must be a primary artifact ID (YYYY-MM-DD-slug)`);
 }
 function validateModelDefinition(value: unknown, field: string): void {
   const model = mapping(value, field);
@@ -118,9 +129,19 @@ export function validateRunDefinition(value: unknown): AutomationDefinition['run
   assertArtifactPrompt(run.prompt);
   return {model: run.model, prompt: run.prompt};
 }
-export function validateDefinition(value: unknown): AutomationDefinition {
+export function assertResultProjects(value: unknown, projectExists?: (id: string) => boolean): asserts value is string[] {
+  if (!Array.isArray(value) || value.some(id => typeof id !== 'string' || !NAMED_RESOURCE_ID.test(id))) {
+    throw new Error('resultProjects must be a list of bare project IDs');
+  }
+  if (new Set(value).size !== value.length) throw new Error('resultProjects must not repeat a project ID');
+  if (projectExists) for (const id of value) {
+    if (!projectExists(id)) throw new Error(`Project "${id}" in resultProjects was not found`);
+  }
+}
+export function validateDefinition(value: unknown, projectExists?: (id: string) => boolean): AutomationDefinition {
   const def = mapping(value, 'automation');
-  keys(def, ['schedule', 'run', 'enabled', 'timeout', 'overlap'], 'automation');
+  keys(def, ['schedule', 'run', 'enabled', 'timeout', 'overlap', 'resultProjects'], 'automation');
+  if (def.resultProjects !== undefined) assertResultProjects(def.resultProjects, projectExists);
   if (def.enabled !== undefined && typeof def.enabled !== 'boolean') throw new Error('enabled must be a boolean');
   const timeout = validateTimeout(def.timeout);
   if (def.overlap !== undefined && def.overlap !== 'latest' && def.overlap !== 'skip') throw new Error('overlap must be latest or skip');
@@ -143,7 +164,8 @@ export function validateDefinition(value: unknown): AutomationDefinition {
   return {schedule: timing, run: validateRunDefinition(def.run),
     ...(def.enabled === undefined ? {} : {enabled: def.enabled}),
     ...(timeout === undefined ? {} : {timeout}),
-    ...(def.overlap === undefined ? {} : {overlap: def.overlap})};
+    ...(def.overlap === undefined ? {} : {overlap: def.overlap}),
+    ...(def.resultProjects === undefined ? {} : {resultProjects: [...def.resultProjects]})};
 }
 export function validateExecutionConfig(value: unknown): ExecutionConfig {
   const config = mapping(value, 'execution');

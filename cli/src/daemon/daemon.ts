@@ -1,7 +1,8 @@
-import { DAEMON_REQUEST_DRAIN_TIMEOUT_MS, DAEMON_DRAIN_POLL_INTERVAL_MS, DIAGNOSTIC_CLEANUP_INTERVAL_MS, MINUTE_MS } from '../core/system-config.js';
+import { DAEMON_RPC_MAX_FRAME_CHARS, DAEMON_REQUEST_DRAIN_TIMEOUT_MS, DAEMON_DRAIN_POLL_INTERVAL_MS, DIAGNOSTIC_CLEANUP_INTERVAL_MS, MINUTE_MS } from '../core/system-config.js';
 // The daemon process: one per user, serving every agent session and CLI
 // command over a Unix socket (see design/runtime.md).
 import { z } from 'zod';
+import { automationStatusForRpc } from '../automation/controller.js';
 import { daemonBackend } from '../mcp/server.js';
 import { DaemonClient } from './client.js';
 import { validateToolArgs } from '../mcp/schemas.js';
@@ -110,6 +111,8 @@ export class Daemon {
       },
       remove: async (path, clearCache) => { await this.editKnown([path], false, clearCache); },
       query: (path, args, signal) => this.host.webQuery(path, args, signal),
+      inspectResource: (path, target) => this.host.inspectResource(path, target),
+      attachmentPath: (path, id, filename) => this.host.attachmentPath(path, id, filename),
       updateSidebar: async (path, sidebar, expectedSidebar) => { this.host.updateSidebar(path, sidebar, expectedSidebar); },
       data: async (path, refresh) => {
         try { const data = await this.host.data(path, refresh); this.reconsider(); return data; }
@@ -254,7 +257,9 @@ export class Daemon {
           manifest: JSON.parse(JSON.stringify(this.host.metadata(instance.path).value.manifest)),
         }));
       }
-      case 'automation.status': return this.host.automationStatus();
+      case 'automation.status':
+        // Leave room for the JSON-RPC envelope.
+        return automationStatusForRpc(await this.host.automationStatus(), DAEMON_RPC_MAX_FRAME_CHARS - 1024);
       case 'diagnostics.purge': {
         params = z.object({root: z.string().refine(isAbsolute, 'Instance path must be absolute').optional()}).strict().parse(params);
         return this.host.purgeDiagnostics(params.root === undefined ? undefined : instanceKey(params.root));

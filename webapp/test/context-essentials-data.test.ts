@@ -37,11 +37,11 @@ async function setup() {
   // artifact's Essentials census or the file/attachment headers.
   data.relations.projectsByArtifact = [[brief, [project]], [guide, [project]]];
   data.relations.actionsByArtifact = [[brief, [action]]];
-  data.relations.artifactBacklinks = [[brief, ['#entry/2026-10-04T10:00']]];
+  data.relations.artifactBacklinks = [[brief, ['aside:/entry/2026-10-04T10:00']]];
   data.relations.entriesByAsset = [['assets/plan.md', ['2026-10-04T10:00']]];
   data.weeks[0][1][0].meta.projects = [project, project];
   data.weeks[0][1][0].meta.actions = [action, action];
-  data.weeks[0][1][0].content = 'An inline reference to #project/other is not an authored tag.';
+  data.weeks[0][1][0].content = 'An inline reference to aside:/project/other is not an authored tag.';
   const source: SnapshotSource = {
     snapshot: async () => ({ value: data, version: '1' }),
     read: vi.fn(async () => ({ text: 'Supporting Markdown.', version: '1' })),

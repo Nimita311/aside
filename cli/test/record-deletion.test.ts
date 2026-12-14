@@ -47,11 +47,12 @@ describe('guarded record deletion', () => {
     const source = write('projects/2026/2026-07-13-project.md',
       `---\nname: Project\ncreated: 2026-07-13T11:00\n---\n\n${link}\n`);
     const mutate = `mutation($id: ID!) {
-      deleteAction(id: $id) {deleted backlinks {totalCount nodes {handle filePath targetHandle}}}
+      deleteAction(id: $id) {deleted backlinks {complete issue totalCount nodes {handle filePath targetHandle}}}
     }`;
     const blocked = await request('mutate', mutate, id);
-    expect(blocked.data.deleteAction).toEqual({deleted: false, backlinks: {totalCount: 1, nodes: [
-      {handle: '#project/2026-07-13-project', filePath: source, targetHandle: `#action/${id}`},
+    expect(blocked.extensions.complete).toBe(true);
+    expect(blocked.data.deleteAction).toEqual({deleted: false, backlinks: {complete: true, issue: null, totalCount: 1, nodes: [
+      {handle: 'aside:/project/2026-07-13-project', filePath: source, targetHandle: `aside:/action/${id}`},
     ]}});
     expect(blocked.extensions.mutations).toEqual([{
       operation: 'deleteAction', error: expect.stringContaining('1 incoming reference'), changes: [],
@@ -65,12 +66,42 @@ describe('guarded record deletion', () => {
     expect(existsSync(path)).toBe(false);
   });
 
+  it('distinguishes a confirmed missing target from an incomplete backlink scan', async () => {
+    const id = '2026-07-13-missing';
+    const checked = await request('query', `query($id: ID!) {
+      recordDeletionCheck(kind: PROJECT, id: $id) {blocker managedBacklinks {complete issue totalCount}}
+    }`, id);
+    const blocked = await request('mutate', `mutation($id: ID!) {
+      deleteProject(id: $id) {deleted error managedBacklinks {complete issue totalCount}}
+    }`, id);
+    const page = {complete: true, issue: null, totalCount: 0};
+    expect(checked.data.recordDeletionCheck).toEqual({blocker: expect.stringContaining('not found'), managedBacklinks: page});
+    expect(blocked.data.deleteProject).toEqual({deleted: false, error: checked.data.recordDeletionCheck.blocker, managedBacklinks: page});
+    for (const result of [checked, blocked]) {
+      expect(result.errors).toBeUndefined();
+      expect(result.extensions.diagnostics).not.toContainEqual(expect.objectContaining({code: 'managed_backlinks_incomplete'}));
+    }
+  });
+
   it('leaves the target intact when another record cannot be observed completely', async () => {
     const id = '2026-07-13-project';
     const project = write(`projects/2026/${id}.md`, '---\nname: Project\ncreated: 2026-07-13T10:00\n---\n\nBody\n');
     write('actions/2026/2026-07-13-invalid.md', '---\nname: [\n---\n\nUnknown metadata\n');
-    const blocked = await request('mutate', 'mutation($id: ID!) {deleteProject(id: $id) {deleted error}}', id);
-    expect(blocked.data.deleteProject).toMatchObject({deleted: false, error: expect.stringMatching(/incomplete|could not be fully checked/i)});
+    const checked = await request('query', `query($id: ID!) {
+      recordDeletionCheck(kind: PROJECT, id: $id) {blocker managedBacklinks {complete issue}}
+    }`, id);
+    const blocked = await request('mutate', `mutation($id: ID!) {
+      deleteProject(id: $id) {deleted error managedBacklinks {complete issue}}
+    }`, id);
+    const issue = checked.data.recordDeletionCheck.blocker;
+    expect(issue).toMatch(/incomplete|could not be fully checked/i);
+    expect(checked.data.recordDeletionCheck.managedBacklinks).toEqual({complete: false, issue});
+    expect(blocked.data.deleteProject).toEqual({deleted: false, error: issue, managedBacklinks: {complete: false, issue}});
+    for (const result of [checked, blocked]) {
+      expect(result.errors).toBeUndefined();
+      expect(result.extensions.complete).toBe(false);
+      expect(result.extensions.diagnostics).toContainEqual({severity: 'error', code: 'managed_backlinks_incomplete', message: issue});
+    }
     expect(blocked.extensions.mutations).toEqual([{
       operation: 'deleteProject', error: blocked.data.deleteProject.error, changes: [],
     }]);
@@ -80,7 +111,7 @@ describe('guarded record deletion', () => {
   it('reports incomplete backlinks for warm and cold instances when a source contains invalid UTF-8', async () => {
     const id = '2026-07-13-project';
     write(`projects/2026/${id}.md`, '---\nname: Project\ncreated: 2026-07-13T10:00\n---\n\nBody\n');
-    write('actions/2026/2026-07-13-valid.md', `---\nname: Action\ncreated: 2026-07-13T11:00\n---\n\n#project/${id}\n`);
+    write('actions/2026/2026-07-13-valid.md', `---\nname: Action\ncreated: 2026-07-13T11:00\n---\n\naside:/project/${id}\n`);
     write('actions/2026/2026-07-13-invalid.md', Buffer.concat([
       Buffer.from('---\nname: Invalid\ncreated: 2026-07-13T12:00\n---\n\n'),
       Buffer.from([0xff]),
@@ -90,9 +121,9 @@ describe('guarded record deletion', () => {
       backlinks(handle: $id) {totalCount}
       anotherPage: backlinks(handle: $id, offset: 1) {totalCount}
     }`;
-    const cold = await request('query', document, `#project/${id}`);
+    const cold = await request('query', document, `aside:/project/${id}`);
     host.load(dir);
-    const warm = await request('query', document, `#project/${id}`);
+    const warm = await request('query', document, `aside:/project/${id}`);
 
     for (const result of [cold, warm]) {
       expect(result.errors).toBeUndefined();

@@ -296,7 +296,10 @@ describe.skipIf(!existsSync(BUNDLE))('MCP server (artifacts)', () => {
     expect(names(data.Mutation)).toEqual(expect.arrayContaining(['createArtifact', 'updateArtifact']));
     expect(names(data.Query)).toEqual(expect.arrayContaining(['artifact', 'artifacts']));
     expect(input(data.CaptureInput, 'artifacts')).toBeUndefined();
-    expect(input(data.ShowInput, 'artifact').name).toBe('ID');
+    expect(input(data.ShowInput, 'artifactId').name).toBe('ID');
+    expect(input(data.ShowInput, 'artifact')).toBeUndefined();
+    expect(input(data.CaptureInput, 'body').name).toBe('String');
+    expect(input(data.CaptureInput, 'content')).toBeUndefined();
     expect(input(data.ShowInput, 'filename').name).toBe('String');
     for (const type of [data.CreateArtifactInput, data.UpdateArtifactInput]) {
       expect(input(type, 'proxy')).toBeUndefined();
@@ -316,10 +319,10 @@ describe.skipIf(!existsSync(BUNDLE))('MCP server (artifacts)', () => {
     } });
     expect(created.isError).toBe(false);
     const { id, handle, attachments } = created.data.createArtifact.artifact;
-    expect(handle).toBe(`#artifact/${id}`);
-    expect(attachments).toEqual([{ filename: 'desktop.png', handle: `#artifact/${id}/desktop.png` }]);
+    expect(handle).toBe(`aside:/artifact/${id}`);
+    expect(attachments).toEqual([{ filename: 'desktop.png', handle: `aside:/artifact/${id}/desktop.png` }]);
     const captured = await client.mutate(CAPTURE, { input: {
-      content: `Reviewed #artifact/${id}.`, description: 'Plan review',
+      content: `Reviewed aside:/artifact/${id}.`, description: 'Plan review',
       projects: [{ create: { name: 'Design', description: 'Design work' } }],
       actions: [{ create: { name: 'Review plan', description: 'Review the design' } }],
     } });
@@ -334,12 +337,12 @@ describe.skipIf(!existsSync(BUNDLE))('MCP server (artifacts)', () => {
     expect(query.data.artifacts.nodes).toEqual([{ handle, content: { text: expect.stringContaining('# Design review') }, backlinks: { nodes: [{ id: entry }] } }]);
     const update = await client.mutate(UPDATE_ARTIFACT, { id, input: {
       name: 'Revised design', description: 'Updated summary',
-      body: `![Desktop](#artifact/${id}/desktop.png)`,
+      body: `![Desktop](aside:/artifact/${id}/desktop.png)`,
     } });
     expect(update.isError).toBe(false);
     expect(update.data.updateArtifact.artifact).toEqual({ id, handle });
     const latest = await client.query('query($id: ID!) { artifact(id: $id) { name content { ... on MarkdownContent { text } } } }', { id });
-    expect(latest.data.artifact).toEqual({ name: 'Revised design', content: { text: `![Desktop](#artifact/${id}/desktop.png)` } });
+    expect(latest.data.artifact).toEqual({ name: 'Revised design', content: { text: `![Desktop](aside:/artifact/${id}/desktop.png)` } });
     const validation = await client.query('{ activeInstance { validation { passed dataChecksRun } } }');
     expect(validation.isError).toBe(false);
     expect(validation.data.activeInstance.validation).toEqual({ passed: true, dataChecksRun: true });
@@ -353,8 +356,8 @@ describe.skipIf(!existsSync(BUNDLE))('MCP server (artifacts)', () => {
     } });
     expect(created.isError).toBe(false);
     const { id, content, attachments } = created.data.createArtifact.artifact;
-    expect(attachments).toEqual([{ filename: 'brief.bin', handle: `#artifact/${id}/brief.bin` }]);
-    expect(content).toEqual({ filename: 'brief.bin', handle: `#artifact/${id}/brief.bin` });
+    expect(attachments).toEqual([{ filename: 'brief.bin', handle: `aside:/artifact/${id}/brief.bin` }]);
+    expect(content).toEqual({ filename: 'brief.bin', handle: `aside:/artifact/${id}/brief.bin` });
     const bad = await client.mutate(UPDATE_ARTIFACT, { id, input: { removeAttachments: ['missing.bin'] } });
     expect(bad.isError).toBe(true);
     expect(bad.errors![0].message).toContain('does not exist');
@@ -460,7 +463,7 @@ describe.skipIf(!existsSync(BUNDLE))('MCP server (Markdown file inputs)', () => 
     writeFileSync(source, '');
     const missing = await client.mutate(CAPTURE, { input: { description: 'Missing source' } });
     expect(missing.isError).toBe(true);
-    expect(missing.errors![0].message).toContain('Provide content or contentFile');
+    expect(missing.errors![0].message).toContain('Provide body or bodyFile');
     const conflict = await client.mutate(CAPTURE, { input: {
       content: '', contentFile: source, description: 'Conflicting sources',
       actions: [{ create: { name: 'Conflict Orphan', description: 'Must not be created' } }],
@@ -511,14 +514,14 @@ describe.skipIf(!existsSync(BUNDLE))('MCP server (agent output contract)', () =>
     const revised = await client.mutate(UPDATE_ENTRY.replace('error createdProjects { id } createdActions { id }', 'error entry { id description }'), { id: entry.data.entry.id, input: { description: 'Revised entry summary' } });
     expect(revised.isError).toBe(false);
     expect(revised.data.updateEntry.entry).toEqual({ id: entryId, description: 'Revised entry summary' });
-    const relation = { project: projectIds[1], description: 'Delivery workstream under the parent' };
+    const relation = { projectId: projectIds[1], description: 'Delivery workstream under the parent' };
     const update = await client.mutate(UPDATE_PROJECT, { id: projectIds[0], input: { relatedProjects: { upsert: [relation] }, description: 'Revised parent summary' } });
     expect(update.data.updateProject.project).toEqual({ id: projectIds[0], description: 'Revised parent summary' });
     const project = await client.query(`query($id: ID!) {
       project(id: $id) { description relatedProjects { nodes { project { id } outgoingDescription } } }
     }`, { id: projectIds[0] });
     expect(project.data.project).toEqual({ description: 'Revised parent summary',
-      relatedProjects: { nodes: [{ project: { id: relation.project }, outgoingDescription: relation.description }] } });
+      relatedProjects: { nodes: [{ project: { id: relation.projectId }, outgoingDescription: relation.description }] } });
     const action = await client.mutate(UPDATE_ACTION, { id: actionId, input: { description: 'Revised action summary' } });
     expect(action.data.updateAction.action).toMatchObject({ id: actionId, description: 'Revised action summary' });
     expect((await client.query('query($id: ID!) { action(id: $id) { description } }', { id: actionId })).data.action.description).toBe('Revised action summary');

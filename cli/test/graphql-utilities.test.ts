@@ -300,7 +300,7 @@ describe('GraphQL validation and utility mutations', () => {
     ['updateEntry(id: "query_entries", input: {content: "Missing"}) { error }', 'query entries', 'capture through mutate'],
     ['updateArtifact(id: "2099-01-01-missing", input: {name: "Missing"}) { error }', 'query artifacts', 'verify the ID'],
     ['capture(input: {content: "Missing", description: "Missing", projects: [{existingId: "query_projects"}]}) { error }', 'query projects', '{create: {name, description}}'],
-    ['updateOccurrence(input: {template: "missing", original: "2099-01-01"}) { error }', 'actions', 'through query'],
+    ['updateOccurrence(input: {templateId: "missing", original: "2099-01-01"}) { error }', 'actions', 'through query'],
     ['updateAction(id: "query_actions", input: {name: null}) { error }', 'Invalid updateAction arguments:', 'name'],
   ])('returns usable GraphQL guidance for %s', async (field, expected, detail) => {
     const { host, session } = fixture(true);
@@ -376,7 +376,7 @@ describe('GraphQL validation and utility mutations', () => {
 
   it.each(['show', 'showUrl'])('passes a saved entry source and content return context through %s', async operation => {
     const { a, host, session } = fixture(true);
-    const source = '#artifact/2026-10-18-review/decisions.json';
+    const source = 'aside:/artifact/2026-10-18-review/decisions.json';
     const show = vi.spyOn(host, 'show').mockResolvedValue({ route: `a/project/example/detail?${new URLSearchParams({ source })}`, port: 24800, tab: false,
       });
     const result = await host.graphql(session, 'mutation', { document: `mutation {
@@ -401,7 +401,7 @@ describe('GraphQL validation and utility mutations', () => {
     expect(show).toHaveBeenCalledExactlyOnceWith(b, {project: 'example', detail: true});
     expect(openBrowser).not.toHaveBeenCalled();
     expect(result.extensions!.mutations).toEqual([
-      {operation: 'selectInstance', error: null, changes: []}, {operation: 'showUrl', error: null, changes: []},
+      {operation: 'selectInstance', error: null, changes: []}, {operation: 'showUrl', responseKey: 'link', error: null, changes: []},
     ]);
   });
 

@@ -22,10 +22,10 @@ describe('ISO date references', () => {
     '2026-10-15T09:30[America/Los_Angeles]/2026-10-15T10:30[America/Los_Angeles]',
     '2026-10-15T09:30[Asia/Tokyo]/2026-10-15T09:30[America/Los_Angeles]',
   ])('round-trips a complete value: %s', value => {
-    const handle = `#date/${value}`;
+    const handle = `aside:/date/${value}`;
     const ref = parseDateHandle(handle)!;
     expect(ref).not.toBeNull();
-    expect(dateHandle(ref)).toBe(handle);
+    expect(decodeURIComponent(dateHandle(ref))).toBe(handle);
     for (const filter of [null, { type: 'project' as const, id: '2026-10-04-test' }, { type: 'action' as const, id: '2026-10-04-test' }]) {
       const state = { filter, doc: null, date: ref };
       expect(parseRoute(buildRoute(state))).toEqual(state);
@@ -51,19 +51,19 @@ describe('ISO date references', () => {
     // Kolkata's historical offset has seconds; a rounded offset is inconsistent.
     '1900-01-01T10:00+05:21[Asia/Kolkata]',
   ])('rejects unsupported or invalid values without partial rendering: %s', value => {
-    expect(parseDateHandle(`#date/${value}`)).toBeNull();
-    expect(dateMentions(`(${`#date/${value}`})`)).toEqual([]);
+    expect(parseDateHandle(`aside:/date/${value}`)).toBeNull();
+    expect(dateMentions(`(${`aside:/date/${value}`})`)).toEqual([]);
     expect(parseRoute(`date/${value}`)).toEqual({ filter: null, doc: null });
   });
 
   it('extracts bare dates surrounded by prose and punctuation with complete offsets and intervals', () => {
-    const content = 'Meet Thursday (#date/2026-10-15T09:30). From #date/2026-10-15/2026-10-18, then #date/2026-10-19T09:30+02:00!';
+    const content = 'Meet Thursday (aside:/date/2026-10-15T09:30). From aside:/date/2026-10-15/2026-10-18, then aside:/date/2026-10-19T09:30+02:00!';
     const mentions = dateMentions(content);
-    expect(mentions.map(({ ref }) => dateHandle(ref))).toEqual([
-      '#date/2026-10-15T09:30', '#date/2026-10-15/2026-10-18', '#date/2026-10-19T09:30+02:00',
+    expect(mentions.map(({ url }) => url)).toEqual([
+      'aside:/date/2026-10-15T09:30', 'aside:/date/2026-10-15/2026-10-18', 'aside:/date/2026-10-19T09:30+02:00',
     ]);
-    for (const mention of mentions) expect(content.slice(mention.index, mention.index + mention.length)).toBe(dateHandle(mention.ref));
-    expect(dateMentions('word#date/2026-10-15 path/#date/2026-10-15 \\#date/2026-10-15 #date/2026-10-15garbage')).toEqual([]);
+    for (const mention of mentions) expect(content.slice(mention.index, mention.index + mention.length)).toBe(mention.url);
+    expect(dateMentions('wordaside:/date/2026-10-15 path/aside:/date/2026-10-15 \\aside:/date/2026-10-15 aside:/date/2026-10-15garbage')).toEqual([]);
   });
 
   it('keeps dates and floating clocks while converting offset timestamps across days and DST', () => {
@@ -87,11 +87,11 @@ describe('ISO date references', () => {
   });
 
   it('consumes complete bracketed timezone and interval handles in natural prose', () => {
-    const handle = '#date/2026-10-15T09:30[America/Los_Angeles]';
+    const handle = 'aside:/date/2026-10-15T09:30[America/Los_Angeles]';
     const interval = `${handle}/2026-10-15T10:30[America/Los_Angeles]`;
     const source = `Meet (${handle}). Window ${interval}!`;
     const mentions = dateMentions(source);
-    expect(mentions.map(({ ref }) => dateHandle(ref))).toEqual([handle, interval]);
-    for (const mention of mentions) expect(source.slice(mention.index, mention.index + mention.length)).toBe(dateHandle(mention.ref));
+    expect(mentions.map(({ url }) => url)).toEqual([handle, interval]);
+    for (const mention of mentions) expect(source.slice(mention.index, mention.index + mention.length)).toBe(mention.url);
   });
 });

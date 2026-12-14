@@ -9,7 +9,7 @@ import * as models from '../src/automation/models.js';
 import {hostGraphQL} from './support/graphql-host.js';
 
 let dir: string, host: InstanceHost;
-const run = {model: 'external', prompt: '#artifact/2026-10-12-instructions'};
+const run = {model: 'external', prompt: '2026-10-12-instructions'};
 beforeEach(() => {
   dir = mkdtempSync('/tmp/aside-delegation-author-'); init(dir, {name: 'Delegations', description: 'Tests'});
   vi.spyOn(Store.prototype, 'watch').mockImplementation(() => {});
@@ -24,13 +24,13 @@ describe('delegation declarations', () => {
   });
   it('creates an instruction artifact and action together, preserves omitted delegation, and clears it explicitly', async () => {
     const result = await graph(`mutation {capture(input: {content: "Context", description: "Context", actions: [{create: {
-      name: "Work", description: "Work", delegation: {run: {model: "external", prompt: {create: {name: "Instructions", description: "Instructions", body: "Perform the work."}}}}
-    }}]}) {createdActions {id delegation {timeout run {model prompt {id content {... on MarkdownContent {text}}}}}}}}`);
+      name: "Work", description: "Work", delegation: {execution: {model: "external", instructionArtifact: {create: {name: "Instructions", description: "Instructions", body: "Perform the work."}}}}
+    }}]}) {createdActions {id delegation {timeout execution {model instructionArtifact {id primaryContent {... on MarkdownContent {text}}}}}}}}`);
     expect(result.errors).toBeUndefined();
     const saved = result.data.capture.createdActions[0];
-    expect(saved.delegation).toMatchObject({timeout: 'PT30M', run: {model: 'external', prompt: {content: {text: 'Perform the work.'}}}});
+    expect(saved.delegation).toMatchObject({timeout: 'PT30M', execution: {model: 'external', instructionArtifact: {primaryContent: {text: 'Perform the work.'}}}});
     const store = host.load(dir).store;
-    expect(store.getAction(saved.id)!.frontMatter.delegation).toEqual({run: {model: 'external', prompt: `#artifact/${saved.delegation.run.prompt.id}`}});
+    expect(store.getAction(saved.id)!.frontMatter.delegation).toEqual({run: {model: 'external', prompt: saved.delegation.execution.instructionArtifact.id}});
     expect(result.extensions.mutations[0].changes).toEqual(expect.arrayContaining([expect.objectContaining({kind: 'artifact', effect: 'CREATED'}), expect.objectContaining({kind: 'action', effect: 'CREATED'})]));
     vi.mocked(models.catalogFor).mockClear();
     await graph(`mutation {updateAction(id: "${saved.id}", input: {body: "Changed context"}) {action {delegation {run {model}}}}}`);
@@ -42,10 +42,10 @@ describe('delegation declarations', () => {
   it('inherits declarations on projections and lets a saved occurrence suppress its delegation', async () => {
     const result = await graph(`mutation {capture(input: {content: "Context", description: "Context", actions: [{create: {
       name: "Recurring", description: "Recurring", recurrence: [{dtstart: "2099-01-01", rrule: "FREQ=DAILY;COUNT=2"}],
-      delegation: {run: {model: "external", prompt: {create: {name: "Instructions", description: "Instructions", body: "Perform the work."}}}}
+      delegation: {execution: {model: "external", instructionArtifact: {create: {name: "Instructions", description: "Instructions", body: "Perform the work."}}}}
     }}]}) {createdActions {id}}}`);
     const template = result.data.capture.createdActions[0].id;
-    const saved = await graph(`mutation {updateOccurrence(input: {template: "${template}", original: "2099-01-01", delegation: null}) {action {id delegation {timeout} occurrence {projected}}}}`);
+    const saved = await graph(`mutation {updateOccurrence(input: {templateId: "${template}", original: "2099-01-01", delegation: null}) {action {id delegation {timeout} occurrence {projected}}}}`);
     expect(saved.errors).toBeUndefined(); expect(saved.data.updateOccurrence.action.delegation).toBeNull();
     expect(saved.data.updateOccurrence.action.occurrence.projected).toBe(false);
     const read = await graph(`{action(id: "${template}") {delegation {run {model}}}}`, 'query');
@@ -53,7 +53,7 @@ describe('delegation declarations', () => {
   });
   it('preflights invalid prompt content before saving an inline artifact or action', async () => {
     const result = await graph(`mutation {capture(input: {content: "Context", description: "Context", actions: [{create: {
-      name: "Work", description: "Work", delegation: {run: {model: "external", prompt: {create: {name: "Empty instructions", description: "Instructions"}}}}
+      name: "Work", description: "Work", delegation: {execution: {model: "external", instructionArtifact: {create: {name: "Empty instructions", description: "Instructions"}}}}
     }}]}) {createdActions {id}}}`);
     expect(result.errors).toHaveLength(1);
     const store = host.load(dir).store;

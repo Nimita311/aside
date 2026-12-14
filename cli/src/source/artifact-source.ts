@@ -1,6 +1,6 @@
 import {
   accessSync, closeSync, constants, copyFileSync, existsSync, fstatSync,
-  lstatSync, mkdirSync, openSync, renameSync, unlinkSync,
+  lstatSync, mkdirSync, openSync, renameSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import {randomUUID} from 'node:crypto';
 import {basename, dirname, isAbsolute, join} from 'node:path';
@@ -16,15 +16,21 @@ import {serializeArtifact} from './serialize.js';
 import {persistMutationWrite} from './mutation-result.js';
 import {errorMessage} from '../core/error.js';
 
-export interface ArtifactImport {
-  source: string;
-  filename?: string;
+// A symbol keeps the daemon's byte snapshots private to in-process callers.
+// Ordinary tool payloads can only import a file by its absolute source path.
+const snapshot = Symbol('artifact snapshot');
+export type ArtifactImport =
+  | {source: string; filename?: string; [snapshot]?: never}
+  | {source?: never; filename: string; [snapshot]: Buffer};
+
+export function artifactSnapshot(filename: string, bytes: Buffer): ArtifactImport {
+  return {filename, [snapshot]: bytes};
 }
 
-interface ResolvedImport extends ArtifactImport {
+type ResolvedImport = ArtifactImport & {
   filename: string;
   destination: string;
-}
+};
 
 interface ResolvedRemoval {
   filename: string;
@@ -33,6 +39,10 @@ interface ResolvedRemoval {
 
 function foldedFilename(filename: string): string {
   return filename.normalize('NFC').toUpperCase().toLowerCase().normalize('NFC');
+}
+
+function importFilename(file: ArtifactImport): string {
+  return file[snapshot] === undefined ? file.filename ?? basename(file.source) : file.filename;
 }
 
 // Destination components below the instance root must be ordinary directories
@@ -46,8 +56,8 @@ function preflightDestination(dataDir: string, file: string): void {
 function resolveImports(store: Store, id: string, files: ArtifactImport[], creating: boolean): ResolvedImport[] {
   const seen = new Set<string>();
   return files.map((file) => {
-    if (!isAbsolute(file.source)) throw new Error('File source must be an absolute path.');
-    const filename = file.filename ?? basename(file.source);
+    if (file[snapshot] === undefined && !isAbsolute(file.source)) throw new Error('File source must be an absolute path.');
+    const filename = importFilename(file);
     assertAttachmentFilename(filename);
     if (isArtifactStagingFilename(filename)) throw new Error(`Imported filename "${filename}" is reserved for artifact staging files.`);
     const folded = foldedFilename(filename);
@@ -58,6 +68,7 @@ function resolveImports(store: Store, id: string, files: ArtifactImport[], creat
     if (creating && existsSync(destination)) {
       throw new Error(`Imported filename "${filename}" already exists. Choose another filename.`);
     }
+    if (file[snapshot] !== undefined) return {...file, filename, destination};
     let fd: number | undefined;
     try {
       fd = openSync(file.source, constants.O_RDONLY | constants.O_NONBLOCK);
@@ -88,19 +99,35 @@ function resolveRemovals(store: Store, id: string, filenames: string[], imports:
   });
 }
 
-function prospectiveAttachments(store: Store, id: string, imports: ResolvedImport[], removals: ResolvedRemoval[]): string[] {
+/** A create can adopt files already present in the record's attachment directory. */
+export function prospectiveArtifactAttachments(store: Store, id: string, imports: readonly ArtifactImport[] = [], removals: readonly string[] = []): string[] {
   const filenames = new Set(listArtifactAttachments(store.getDataDir(), id));
-  for (const file of removals) filenames.delete(file.filename);
-  for (const file of imports) filenames.add(file.filename);
+  for (const filename of removals) filenames.delete(filename);
+  for (const file of imports) filenames.add(importFilename(file));
   return [...filenames].sort();
 }
 
-function preflightRecord(store: Store, id: string, artifact: Artifact, imports: ResolvedImport[], removals: ResolvedRemoval[] = [], fields?: readonly string[], preserveBody = false): void {
+interface ArtifactValidation {
+  fields?: readonly string[];
+  preserveBody?: boolean;
+  /** Other artifacts and imports planned in the same mutation. */
+  creates?: readonly {id: string; artifact: Artifact; imports: readonly {filename: string}[]}[];
+}
+
+function preflightRecord(store: Store, id: string, artifact: Artifact, imports: ResolvedImport[], removals: ResolvedRemoval[], options: ArtifactValidation): void {
   // Validate the prospective YAML merge before changing any attachment bytes.
-  artifact = parseArtifactFile(serializeArtifact(artifact.frontMatter, preserveBody ? undefined : artifact.body, artifactFilePath(store.getDataDir(), id), fields)).value;
+  artifact = parseArtifactFile(serializeArtifact(artifact.frontMatter, options.preserveBody ? undefined : artifact.body, artifactFilePath(store.getDataDir(), id), options.fields)).value;
+  store.assertArtifactAttachmentAddressesAvailable(id, removals.map(file => file.filename), artifact.body);
+  const localAuthority = store.getLocalResourceAuthority();
   const artifacts = new Map(store.getArtifacts());
+  const imported = new Map<string, Uint8Array | null>();
+  const present = new Uint8Array();
+  for (const pending of options.creates ?? []) {
+    artifacts.set(pending.id, pending.artifact);
+    for (const file of pending.imports) imported.set(artifactHandle(pending.id, file.filename), present);
+  }
   artifacts.set(id, artifact);
-  const imported = new Map<string, Uint8Array | null>(imports.map(file => [artifactHandle(id, file.filename), new Uint8Array()]));
+  for (const file of imports) imported.set(artifactHandle(id, file.filename), present);
   const removed = new Set(removals.map(file => artifactHandle(id, file.filename)));
   for (const handle of removed) imported.set(handle, null);
   // Validate file selections from the resulting record bodies. Imported files
@@ -108,7 +135,7 @@ function preflightRecord(store: Store, id: string, artifact: Artifact, imports: 
   const handle = artifactHandle(id);
   const roots = store.getArtifactReferenceSources().filter(source => source.handle !== handle);
   roots.push({ handle, markdown: artifact.body });
-  let prospective = collectArtifactReferenceSources(store.getDataDir(), roots, artifacts, imported);
+  let prospective = collectArtifactReferenceSources(store.getDataDir(), roots, artifacts, imported, localAuthority);
   // A case/normalization alias of a removed filename must also be absent in the
   // overlay. Separate ordinary hardlinks remain present under their own names.
   const existingNames = new Set(listArtifactAttachments(store.getDataDir(), id));
@@ -128,7 +155,7 @@ function preflightRecord(store: Store, id: string, artifact: Artifact, imports: 
       aliasedRemoval = true;
     }
   }
-  if (aliasedRemoval) prospective = collectArtifactReferenceSources(store.getDataDir(), roots, artifacts, imported);
+  if (aliasedRemoval) prospective = collectArtifactReferenceSources(store.getDataDir(), roots, artifacts, imported, localAuthority);
   const selected = new Set(prospective.attachments);
   const dangling = prospective.issues.filter(issue => [...removed].some(handle => issue.message.startsWith(`${handle}:`)));
   if (dangling.length) throw new Error(dangling.map(issue => issue.message).join('\n'));
@@ -164,7 +191,7 @@ function preflightRecord(store: Store, id: string, artifact: Artifact, imports: 
   const result = collectArtifactReferenceSources(store.getDataDir(), [
     { handle, markdown: artifact.body },
     { handle, markdown: replacements.join('\n') },
-  ], artifacts, imported);
+  ], artifacts, imported, localAuthority);
   if (result.issues.length) {
     throw new Error(result.issues.map(issue => issue.message).join('\n'));
   }
@@ -180,7 +207,8 @@ function importFiles(store: Store, id: string, imports: ResolvedImport[], remova
       mkdirSync(dirname(file.destination), { recursive: true });
       const temp = join(dirname(file.destination), `.${randomUUID()}.tmp`);
       staged.push({ temp, destination: file.destination });
-      copyFileSync(file.source, temp, constants.COPYFILE_EXCL);
+      if (file[snapshot] !== undefined) writeFileSync(temp, file[snapshot], {flag: 'wx', mode: 0o600});
+      else copyFileSync(file.source, temp, constants.COPYFILE_EXCL);
     }
     for (const file of removals) persistMutationWrite(store,
       {kind: 'attachment', id: artifactHandle(id, file.filename), effect: 'REMOVED', path: file.destination}, () => unlinkSync(file.destination));
@@ -210,7 +238,7 @@ export interface PreparedArtifactSource {
   attachments: string[];
   imports: ResolvedImport[];
   removals: ResolvedRemoval[];
-  validate(artifact: Artifact, fields?: readonly string[], preserveBody?: boolean): void;
+  validate(artifact: Artifact, options?: ArtifactValidation): void;
   commitFiles(): void;
 }
 
@@ -232,13 +260,13 @@ export function prepareArtifactSource(store: Store, id: string, options: Artifac
   }
   const imports = resolveImports(store, id, options.imports ?? [], creating);
   const removals = resolveRemovals(store, id, options.removeFiles ?? [], imports);
-  const attachments = prospectiveAttachments(store, id, imports, removals);
+  const attachments = prospectiveArtifactAttachments(store, id, imports, options.removeFiles);
   let validated = false;
   return {
     ...(currentBody === undefined ? {} : {currentBody}), attachments, imports, removals,
-    validate: (artifact, fields, preserveBody = false) => {
+    validate: (artifact, options = {}) => {
       validated = false;
-      preflightRecord(store, id, artifact, imports, removals, fields, preserveBody);
+      preflightRecord(store, id, artifact, imports, removals, options);
       validated = true;
     },
     commitFiles: () => {

@@ -83,18 +83,18 @@ function createProgram(): Command {
     .enablePositionalOptions()
     .configureHelp({ helpWidth: 100 })
     .addHelpCommand(false);
-  program.addHelpText('after', `\nExamples:\n  aside instance init --dir ~/my-aside --name Work --description "Work log" --tutorial\n  aside show '#action/2026-10-05-review' --dir ~/my-aside\n  aside daemon start\n  aside plugin install --agent codex\n\nRun aside <command> --help for command options. Human commands support --json.`);
+  program.addHelpText('after', `\nExamples:\n  aside instance init --dir ~/my-aside --name Work --description "Work log" --tutorial\n  aside show 'aside:/action/2026-10-05-review' --dir ~/my-aside\n  aside daemon start\n  aside plugin install --agent codex\n\nRun aside <command> --help for command options. Human commands support --json.`);
 
   const show = program.command('show').description('Open an object or the instance selector in the browser');
-  show.addArgument(new Argument('[target]', 'Aside URL or quoted #type/id handle').argParser(raw => {
+  show.addArgument(new Argument('[target]', 'Source-relative or instance-qualified Aside URL').argParser(raw => {
     if (!raw) throw new InvalidArgumentError('target must not be empty');
     return raw;
   }));
   value(show, '--dir <path>', 'Instance directory; requires a target, --source or --url');
-  value(show, '--source <attachment-handle>', 'Exact indexed artifact attachment handle defining an entry timeline');
+  value(show, '--source <attachment-url>', 'Exact indexed artifact attachment URL defining an entry timeline');
   flag(show, '--url', 'Print the web URL and exit without opening or navigating a browser');
   value(show, '--app-dir <path>', 'Webapp build directory'); json(show);
-  show.addHelpText('after', `\nWithout a target or --source, opens the instance selector. Handles and sources use the workspace selection or sole known instance.\nURLs select by instance ID. Quote handles beginning with '#'.\n--source opens an agent-defined entry timeline or retains it as a content target's return context.\nWith --url, prints only the URL; --dir without a target or source selects an instance's timeline.\n\nExamples:\n  aside show\n  aside show --url\n  aside show --url --dir ~/aside/work\n  aside show --source '#artifact/2026-10-05-review/decisions.json' --dir ~/aside/work\n  aside show '#action/2026-10-05-review' --dir ~/aside/work\n  aside show 'aside://work/action/2026-10-05-review'`);
+  show.addHelpText('after', `\nWithout a target or --source, opens the instance selector. Source-relative URLs use the workspace selection or sole known instance.\nInstance-qualified URLs select by instance ID.\n--source opens an agent-defined entry timeline or retains it as a content target's return context.\nWith --url, prints only the URL; --dir without a target or source selects an instance's timeline.\n\nExamples:\n  aside show\n  aside show --url\n  aside show --url --dir ~/aside/work\n  aside show --source 'aside:/artifact/2026-10-05-review/decisions.json' --dir ~/aside/work\n  aside show 'aside:/action/2026-10-05-review' --dir ~/aside/work\n  aside show 'aside://work/action/2026-10-05-review'`);
 
   const mcp = program.command('mcp').description('Start the GraphQL MCP server (discovers instances by default)');
   value(mcp, '--dir <path>', 'Select one instance instead of discovering instances');

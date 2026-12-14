@@ -231,7 +231,7 @@ describe('exact-byte source freshness reuse', () => {
     const directory = join(f.root, 'artifacts', '2026', id), file = join(f.root, 'artifacts', '2026', `${id}.md`);
     mkdirSync(directory, {recursive: true});
     writeFileSync(file, '---\nname: Report\ncreated: 2026-06-01\n---\nReport body.\n');
-    writeFileSync(f.file, f.text.replace('Original content.', `See #artifact/${id}/report.txt`));
+    writeFileSync(f.file, f.text.replace('Original content.', `See aside:/artifact/${id}/report.txt`));
     store.rebuild(); store.rebuild();
     expect(store.getIssues().some(issue => issue.code === 'artifact_attachment_read_error')).toBe(true);
     writeFileSync(join(directory, 'report.txt'), 'New attachment'); store.rebuild();

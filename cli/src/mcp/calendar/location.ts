@@ -3,7 +3,7 @@ import type { CalLocation } from './protocol.js';
 
 export function actionLocationIssues(location: unknown): string[] {
   return location === undefined || typeof location === 'string' && parseLocationHandle(location)
-    ? [] : ['location: must be a complete #location/? handle with geo, postal, or both.'];
+    ? [] : ['location: must be a complete aside:/location/? URL with geo, postal, or both.'];
 }
 
 /**

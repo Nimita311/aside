@@ -42,7 +42,7 @@ describe('instance model catalog in GraphQL', () => {
   const graph = (document: string, variables?: Record<string, unknown>, mode: 'query' | 'mutation' = 'query') => executeGraphQL(store, mode, {document, variables}, {mutate});
   const builtin = {name: 'CLAUDE_SONNET', label: 'Claude Sonnet', builtin: true, engine: 'claude', model: 'sonnet', availability: 'AVAILABLE'} as const;
   const external = {name: 'digest', label: 'digest', builtin: false, availability: 'AVAILABLE'} as const;
-  const jobs = (model: string) => [{name: 'digest', schedule: {cron: '0 8 * * *'}, run: {model, prompt: {existingId: promptArtifactId}}}];
+  const jobs = (model: string) => [{name: 'digest', schedule: {cron: '0 8 * * *'}, execution: {model, instructionArtifact: {existingId: promptArtifactId}}}];
 
   function seedPrompt(targetStore: Store): string {
     return createArtifact(targetStore, {name: 'Instructions', description: 'Instructions', body: 'Prepare this project digest.'}, new Date(2026, 9, 8, 12)).id;
@@ -211,7 +211,7 @@ describe('instance model catalog in GraphQL', () => {
       const result = await host.graphql(session, 'mutation', {
         document: `mutation($target: String!, $choice: String!, $prompt: ID!) {
           selectInstance(path: $target) { instance { path } }
-          updateInstance(input: {automations: {set: [{name: "digest", schedule: {cron: "0 8 * * *"}, run: {model: $choice, prompt: {existingId: $prompt}}}]}}) {
+          updateInstance(input: {automations: {set: [{name: "digest", schedule: {cron: "0 8 * * *"}, execution: {model: $choice, instructionArtifact: {id: $prompt}}}]}}) {
             instance { path }
           }
         }`, variables: {target, choice, prompt: targetPrompt!},
@@ -220,7 +220,7 @@ describe('instance model catalog in GraphQL', () => {
         expect(result.errors).toBeUndefined();
         expect(result.data?.updateInstance).toEqual({instance: {path: target}});
         expect(parseManifest(readFileSync(join(target, 'aside.md'), 'utf8')).value.automations).toEqual({
-          digest: {schedule: {cron: '0 8 * * *'}, run: {model: choice, prompt: `#artifact/${targetPrompt!}`}},
+          digest: {schedule: {cron: '0 8 * * *'}, run: {model: choice, prompt: `${targetPrompt!}`}},
         });
         expect(readFileSync(join(target, 'aside.md'), 'utf8')).toContain('model: target_digest');
       } else {
@@ -256,7 +256,7 @@ describe('instance model catalog in GraphQL', () => {
     try {
       const result = await host.graphql(session, 'mutation', {document: `mutation($path:String!, $prompt:ID!) {
         selectInstance(path:$path){instance{path}}
-        updateInstance(input:{automations:{set:[{name:"digest",schedule:{at:"2099-01-01T00:00:00Z"},run:{model:"retired",prompt:{existingId:$prompt}}}]}}){error}
+        updateInstance(input:{automations:{set:[{name:"digest",schedule:{at:"2099-01-01T00:00:00Z"},execution:{model:"retired",instructionArtifact:{existingId:$prompt}}}]}}){error}
       }`, variables: {path: target, prompt: prompt!}});
       expect(result.errors).toEqual([expect.objectContaining({message: expect.stringContaining('retired is not selectable')})]);
       expect(vi.mocked(catalogFor).mock.calls.map(([, options]) => Object.keys(options.executionContext.config.models ?? {}))).toEqual([['retired'], ['current']]);
@@ -294,7 +294,7 @@ describe('instance model catalog in GraphQL', () => {
         }
         fragment RepeatedSelection on Mutation {
           first: selectInstance(path: $b) { error }
-          updateInstance(input: {automations: {set: [{name: "digest", schedule: {cron: "0 8 * * *"}, run: {model: "model_c", prompt: {existingId: $prompt}}}]}}) {
+          updateInstance(input: {automations: {set: [{name: "digest", schedule: {cron: "0 8 * * *"}, execution: {model: "model_c", instructionArtifact: {existingId: $prompt}}}]}}) {
             instance { path }
           }
         }`, variables: {b, c, prompt: targetPrompt!},
@@ -332,22 +332,22 @@ describe('instance model catalog in GraphQL', () => {
     const document = 'mutation($jobs: [CreateAutomationInput!]!) { updateInstance(input: {automations: {set: $jobs}}) { error } }';
     const result = await graph(document, {jobs: jobs(builtin.name)}, 'mutation');
     expect(result.errors).toBeUndefined();
-    expect(mutate).toHaveBeenCalledWith('update_instance', {automations: {digest: {schedule: {cron: '0 8 * * *'}, run: {model: builtin.name, prompt: `#artifact/${promptArtifactId}`}}}});
+    expect(mutate).toHaveBeenCalledWith('update_instance', {automations: {digest: {schedule: {cron: '0 8 * * *'}, run: {model: builtin.name, prompt: `${promptArtifactId}`}}}});
     mutate.mockClear();
-    const inline = await graph(`mutation { updateInstance(input: {automations: {set: [{name: "digest", schedule: {at: "2099-01-01T08:00:00Z"}, run: {model: "digest", prompt: {existingId: "${promptArtifactId}"}}, overlap: SKIP}]}}) { error } }`, undefined, 'mutation');
+    const inline = await graph(`mutation { updateInstance(input: {automations: {set: [{name: "digest", schedule: {at: "2099-01-01T08:00:00Z"}, execution: {model: "digest", instructionArtifact: {existingId: "${promptArtifactId}"}}, overlap: SKIP}]}}) { error } }`, undefined, 'mutation');
     expect(inline.errors).toBeUndefined();
-    expect(mutate.mock.calls[0][1]).toMatchObject({automations: {digest: {run: {model: 'digest', prompt: `#artifact/${promptArtifactId}`}, overlap: 'skip'}}});
+    expect(mutate.mock.calls[0][1]).toMatchObject({automations: {digest: {run: {model: 'digest', prompt: `${promptArtifactId}`}, overlap: 'skip'}}});
   });
 
   it('accepts a nested artifact variable and validates its value before any write', async () => {
     const document = `mutation($artifactId: ID!) {
       first: updateInstance(input: {settings: {scheduledEventTitlePrefix: "Plan "}}) { error }
-      second: updateInstance(input: {automations: {set: [{name: "digest", schedule: {cron: "0 8 * * *"}, run: {model: "CLAUDE_SONNET", prompt: {existingId: $artifactId}}}]}}) { error }
+      second: updateInstance(input: {automations: {set: [{name: "digest", schedule: {cron: "0 8 * * *"}, execution: {model: "CLAUDE_SONNET", instructionArtifact: {existingId: $artifactId}}}]}}) { error }
     }`;
     const result = await graph(document, {artifactId: promptArtifactId}, 'mutation');
     expect(result.errors).toBeUndefined();
     expect(mutate).toHaveBeenCalledTimes(2);
-    expect(mutate).toHaveBeenLastCalledWith('update_instance', {automations: {digest: {schedule: {cron: '0 8 * * *'}, run: {model: builtin.name, prompt: `#artifact/${promptArtifactId}`}}}});
+    expect(mutate).toHaveBeenLastCalledWith('update_instance', {automations: {digest: {schedule: {cron: '0 8 * * *'}, run: {model: builtin.name, prompt: `${promptArtifactId}`}}}});
     for (const artifactId of ['', '   ', '\0']) {
       mutate.mockClear();
       const invalid = await graph(document, {artifactId}, 'mutation');
@@ -357,7 +357,7 @@ describe('instance model catalog in GraphQL', () => {
   });
 
   it('keeps unavailable saved model selections readable as strings', async () => {
-    loadAutomationFixture({old: {schedule: {at: '2099-01-01T00:00:00Z'}, run: {model: builtin.name, prompt: '#artifact/2026-10-08-missing-instructions'}}});
+    loadAutomationFixture({old: {schedule: {at: '2099-01-01T00:00:00Z'}, run: {model: builtin.name, prompt: '2026-10-08-missing-instructions'}}});
     models = [external]; revision++;
     const read = await graph('{ activeInstance { automations { nodes { name run { model } } } } }');
     expect(read.errors).toBeUndefined();
@@ -368,7 +368,7 @@ describe('instance model catalog in GraphQL', () => {
     expect(withPrompt.errors).toBeUndefined();
     expect((withPrompt.data?.activeInstance as any).automations.nodes).toEqual([{name: 'old', run: {model: builtin.name, prompt: null}}]);
     expect(withPrompt.extensions).toMatchObject({complete: false, diagnostics: expect.arrayContaining([expect.objectContaining({code: 'automation_prompt'})])});
-    expect(store.getInstance()!.manifest.automations).toEqual({old: {schedule: {at: '2099-01-01T00:00:00Z'}, run: {model: builtin.name, prompt: '#artifact/2026-10-08-missing-instructions'}}});
+    expect(store.getInstance()!.manifest.automations).toEqual({old: {schedule: {at: '2099-01-01T00:00:00Z'}, run: {model: builtin.name, prompt: '2026-10-08-missing-instructions'}}});
     expect(catalogFor).not.toHaveBeenCalled();
     const rejected = await graph('mutation($jobs: [CreateAutomationInput!]!) { updateInstance(input: {automations: {set: $jobs}}) { error } }', {jobs: jobs(builtin.name)}, 'mutation');
     expect(rejected.errors?.[0]).toMatchObject({message: expect.stringContaining('not selectable')});
@@ -383,9 +383,9 @@ describe('instance model catalog in GraphQL', () => {
     expect((result.data?.activeInstance as any).execution.models).toEqual([]);
     expect((result.data?.activeInstance as any).automations.nodes).toEqual([{name: 'bad', schedule: null, run: null}]);
     expect(result.extensions).toMatchObject({complete: false, diagnostics: expect.arrayContaining([expect.objectContaining({code: 'invalid_automation'})])});
-    const script = await graph('mutation { updateInstance(input: {automations: {set: [{name: "script", schedule: {cron: "0 8 * * *"}, run: {script: "echo", args: ["hello"]}}]}}) { error } }', undefined, 'mutation');
+    const script = await graph('mutation { updateInstance(input: {automations: {set: [{name: "script", schedule: {cron: "0 8 * * *"}, execution: {command: "echo", args: ["hello"]}}]}}) { error } }', undefined, 'mutation');
     expect(script.errors).toBeUndefined();
-    const rejected = await graph(`mutation { updateInstance(input: {automations: {set: [{name: "model", schedule: {cron: "0 8 * * *"}, run: {model: "missing", prompt: {existingId: "${promptArtifactId}"}}}]}}) { error } }`, undefined, 'mutation');
+    const rejected = await graph(`mutation { updateInstance(input: {automations: {set: [{name: "model", schedule: {cron: "0 8 * * *"}, execution: {model: "missing", instructionArtifact: {existingId: "${promptArtifactId}"}}}]}}) { error } }`, undefined, 'mutation');
     expect(rejected.errors?.[0]).toMatchObject({message: expect.stringContaining('not selectable')});
     expect(mutate).toHaveBeenCalledTimes(1);
   });
@@ -393,7 +393,7 @@ describe('instance model catalog in GraphQL', () => {
   it('does not discover vendors for ordinary queries or script-only automation writes', async () => {
     await graph('{ activeInstance { id } }');
     await graph('mutation { updateInstance(input: {settings: {scheduledEventTitlePrefix: "Plan "}}) { error } }', undefined, 'mutation');
-    await graph('mutation { updateInstance(input: {automations: {set: [{name: "script", schedule: {at: "2099-01-01T00:00:00Z"}, run: {script: "echo"}}]}}) { error } }', undefined, 'mutation');
+    await graph('mutation { updateInstance(input: {automations: {set: [{name: "script", schedule: {at: "2099-01-01T00:00:00Z"}, execution: {command: "echo"}}]}}) { error } }', undefined, 'mutation');
     const unselected = await executeGraphQL(store, 'query', {
       document: 'query Records { activeInstance { id } } query Choices { activeInstance { execution { models { name } } } __schema { types { name } } __type(name: "Mutation") { name } }',
       operationName: 'Records', variables: {ignored: {model: 'unused'}},
@@ -420,7 +420,7 @@ describe('instance model catalog in GraphQL', () => {
   it('rejects a selected operation with the wrong tool mode before discovery', async () => {
     const query = await graph('{ activeInstance { execution { models(refresh: true) { name } } } }', undefined, 'mutation');
     expect(query.errors?.[0]).toMatchObject({message: 'This tool accepts only mutation operations.'});
-    const mutation = await graph(`mutation { updateInstance(input: {automations: {set: [{name: "digest", schedule: {cron: "0 8 * * *"}, run: {model: "CLAUDE_SONNET", prompt: {existingId: "${promptArtifactId}"}}}]}}) { error } }`);
+    const mutation = await graph(`mutation { updateInstance(input: {automations: {set: [{name: "digest", schedule: {cron: "0 8 * * *"}, execution: {model: "CLAUDE_SONNET", instructionArtifact: {existingId: "${promptArtifactId}"}}}]}}) { error } }`);
     expect(mutation.errors?.[0]).toMatchObject({message: 'This tool accepts only query operations.'});
     expect(catalogFor).not.toHaveBeenCalled();
     expect(mutate).not.toHaveBeenCalled();
@@ -429,7 +429,7 @@ describe('instance model catalog in GraphQL', () => {
   it('does not discover models for unselected operations, even when they author model names', async () => {
     const result = await executeGraphQL(store, 'query', {
       document: `query Records { activeInstance { id } }
-        mutation Work($choice: String!) { updateInstance(input: {automations: {set: [{name: "digest", schedule: {cron: "0 8 * * *"}, run: {model: $choice, prompt: {existingId: "${promptArtifactId}"}}}]}}) { error } }
+        mutation Work($choice: String!) { updateInstance(input: {automations: {set: [{name: "digest", schedule: {cron: "0 8 * * *"}, execution: {model: $choice, instructionArtifact: {existingId: "${promptArtifactId}"}}}]}}) { error } }
         query Choices { activeInstance { execution { models(refresh: true) { name } } } }`,
       operationName: 'Records',
     }, {mutate});
@@ -455,7 +455,7 @@ describe('instance model catalog in GraphQL', () => {
 
   it('validates all schedules and duplicate names before any mutation executes', async () => {
     const document = 'mutation($jobs: [CreateAutomationInput!]!) { first: updateInstance(input: {settings: {scheduledEventTitlePrefix: "Plan "}}) { error } second: updateInstance(input: {automations: {set: $jobs}}) { error } }';
-    const invalid = await graph(document, {jobs: [{name: 'bad', schedule: {cron: 'bad'}, run: {script: 'echo'}}]}, 'mutation');
+    const invalid = await graph(document, {jobs: [{name: 'bad', schedule: {cron: 'bad'}, execution: {command: 'echo'}}]}, 'mutation');
     expect(invalid.errors?.[0]).toMatchObject({message: expect.stringContaining('automations.bad')});
     expect(mutate).not.toHaveBeenCalled();
     const duplicate = await graph(document, {jobs: [jobs(external.name)[0], jobs(external.name)[0]]}, 'mutation');
@@ -464,7 +464,7 @@ describe('instance model catalog in GraphQL', () => {
   });
 
   it('preflights declarations nested in new projects and preserves omit/null/empty semantics', async () => {
-    const bad = await graph('mutation { first: updateInstance(input: {}) { error } second: capture(input: {content: "Setup", description: "Setup", projects: [{create: {name: "New", description: "New", automations: [{name: "bad", schedule: {at: "invalid"}, run: {script: "echo"}}]}}]}) { error } }', undefined, 'mutation');
+    const bad = await graph('mutation { first: updateInstance(input: {}) { error } second: capture(input: {content: "Setup", description: "Setup", projects: [{create: {name: "New", description: "New", automations: [{name: "bad", schedule: {at: "invalid"}, execution: {command: "echo"}}]}}]}) { error } }', undefined, 'mutation');
     expect(bad.errors?.[0]).toMatchObject({message: expect.stringContaining('automations.bad')});
     expect(mutate).not.toHaveBeenCalled();
     for (const [input, expected] of [['{}', {}], ['{automations: null}', {}], ['{automations: {set: []}}', {automations: {}}]] as const) {
@@ -477,11 +477,11 @@ describe('instance model catalog in GraphQL', () => {
   it('preflights only roots selected by skip/include directives, including fragments', async () => {
     const result = await graph(`mutation($skip: Boolean!, $include: Boolean!) {
       updateInstance(input: {settings: {scheduledEventTitlePrefix: "Plan "}}) { error }
-      skipped: updateInstance(input: {automations: {set: [{name: "bad", schedule: {cron: "bad"}, run: {script: "echo"}}]}}) @skip(if: $skip) { error }
+      skipped: updateInstance(input: {automations: {set: [{name: "bad", schedule: {cron: "bad"}, execution: {command: "echo"}}]}}) @skip(if: $skip) { error }
       ...Conditional @include(if: $include)
     }
     fragment Conditional on Mutation {
-      conditional: updateInstance(input: {automations: {set: [{name: "bad", schedule: {at: "invalid"}, run: {script: "echo"}}]}}) { error }
+      conditional: updateInstance(input: {automations: {set: [{name: "bad", schedule: {at: "invalid"}, execution: {command: "echo"}}]}}) { error }
     }`, {skip: true, include: false}, 'mutation');
     expect(result.errors).toBeUndefined();
     expect(mutate).toHaveBeenCalledTimes(1);

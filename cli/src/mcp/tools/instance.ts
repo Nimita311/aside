@@ -8,7 +8,7 @@ import type {WebappConfig} from '../../core/types.js';
 import { mergeMetadata, metadataValue, RECORD_FRONT_MATTER, type MetadataField } from '../../core/metadata.js';
 import { applyAutomationEditsToMetadata, assertAutomationEdits, type AutomationEdits } from '../../core/automation-edits.js';
 import { trackMutation } from '../../source/mutation-result.js';
-import { resolveMarkdownSource } from './content-source.js';
+import { readMarkdownSource } from './content-source.js';
 
 export interface UpdateInstanceArgs {
   name?: string;
@@ -30,11 +30,12 @@ export function handleUpdateInstance(store: Store, args: UpdateInstanceArgs): vo
 function updateInstance(store: Store, args: UpdateInstanceArgs): void {
   if (Object.values(args).some(value => value !== undefined)) {
     if (args.automations !== undefined && args.automationEdits != null) throw new Error('Use either automations or automationEdits, not both.');
-    const automations = args.automations == null ? undefined : assertAutomationDeclarations(args.automations);
-    const edits = args.automationEdits == null ? undefined : assertAutomationEdits(args.automationEdits);
+    const projectExists = (id: string) => !!store.getProject(id);
+    const automations = args.automations == null ? undefined : assertAutomationDeclarations(args.automations, projectExists);
+    const edits = args.automationEdits == null ? undefined : assertAutomationEdits(args.automationEdits, projectExists);
     const webappEdits = Object.entries(args.webapp === undefined ? {} : assertWebappSettings(args.webapp));
     if (args.body !== undefined && typeof args.body !== 'string') throw new Error('body must be text; omit to preserve instructions or use an empty string to clear them.');
-    const body = resolveMarkdownSource(args.body, args.body_file, 'body')?.trim();
+    const body = readMarkdownSource(args.body, args.body_file, 'body')?.trim();
     for (const key of CONFIG_KEYS) {
       if (args[key] !== undefined && args[key] !== null && typeof args[key] !== 'string') throw new Error(`${key} must be text or null.`);
     }

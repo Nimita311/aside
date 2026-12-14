@@ -50,8 +50,9 @@ export function collectArtifactReferenceSources(
   sources: ArtifactReferenceSource[],
   artifacts: ReadonlyMap<string, Artifact>,
   importedFiles?: ReadonlyMap<string, Uint8Array | null>,
+  localAuthority?: string,
 ): ArtifactTraversal {
-  const traversal = artifactReferenceTraversal(sources, artifacts);
+  const traversal = artifactReferenceTraversal(sources, artifacts, localAuthority);
   let next = traversal.next();
   while (!next.done) {
     const request = next.value;

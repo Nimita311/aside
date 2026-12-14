@@ -72,7 +72,7 @@ describe('required lifecycle state', () => {
   it.each(['missing', 'unavailable'] as const)('rejects %s cross-instance records without constructing a temporary Store', async mode => {
     const {home, root} = fixture(), other = join(home, 'other'), prompt = '2026-10-30-instructions';
     mkdirSync(join(other, 'artifacts', '2026'), {recursive: true});
-    writeFileSync(join(other, 'aside.md'), `---\nid: other\nautomations:\n  digest:\n    schedule: {at: '2099-01-01T00:00:00Z'}\n    run: {model: CUSTOM, prompt: '#artifact/${prompt}'}\n---\n`);
+    writeFileSync(join(other, 'aside.md'), `---\nid: other\nautomations:\n  digest:\n    schedule: {at: '2099-01-01T00:00:00Z'}\n    run: {model: CUSTOM, prompt: '${prompt}'}\n---\n`);
     writeFileSync(join(other, 'artifacts', '2026', `${prompt}.md`), '---\nname: Instructions\ncreated: 2026-10-30T09:00\n---\nSaved prompt.\n');
     const store = new Store(root); cleanup.push(() => store.close());
     const state = lifecycleMetadataFixture(root, other), instances = session([root, other], root, state);
@@ -93,7 +93,7 @@ describe('required lifecycle state', () => {
     access.protect([root]);
     const result = await executeGraphQL(source, 'mutation', {document: `mutation {
         updateInstance(input: {automations: {set: [{name: "digest", schedule: {at: "2099-01-01T00:00:00Z"},
-          run: {model: "CUSTOM", prompt: {existingId: "2026-10-30-instructions"}}}]}}) { error }
+          execution: {model: "CUSTOM", instructionArtifact: {existingId: "2026-10-30-instructions"}}}]}}) { error }
       }`}, {instances, loadedInstance: state.loadedInstance, mutate,
         ...(mode === 'unavailable' ? {executionContext: () => undefined} : {}),
       });

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { chunkDocument, type SearchDocument } from '../src/semantic/documents.js';
 
 const document = (content: string, extra: Partial<SearchDocument> = {}): SearchDocument => ({
-  kind: 'project', id: 'research', handle: '#project/research', name: 'Research',
+  kind: 'project', id: 'research', handle: 'aside:/project/research', name: 'Research',
   description: 'Research notes', created: '2026-10-28', projects: [], content, ...extra,
 });
 

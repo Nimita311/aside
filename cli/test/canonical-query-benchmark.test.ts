@@ -33,7 +33,7 @@ describe('canonical query benchmark correctness', () => {
         if (task.id === 'project-catch-up') {
           expect(graph.metrics.calls).toBe(1);
           const answer = expected as { entries: { content: string }[]; related: unknown[] };
-          if (fanout === 1) expect(answer.entries[0].content).toContain('Mention #project/');
+          if (fanout === 1) expect(answer.entries[0].content).toContain('Mention aside:/project/');
           expect(answer.related).toHaveLength(2);
         }
         if (task.id === 'artifacts-via-project-work') {

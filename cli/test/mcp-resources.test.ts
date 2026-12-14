@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { buildSchema, isInputObjectType, isObjectType, isInterfaceType, parse, printSchema, validate } from 'graphql';
+import { buildSchema, isInputObjectType, isObjectType, isInterfaceType, parse, printSchema, validate, specifiedRules, NoDeprecatedCustomRule } from 'graphql';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { GRAPHQL_GUIDES, GRAPHQL_SERVER_INSTRUCTIONS, registerGraphQLResources } from '../src/mcp/resources.js';
@@ -66,7 +66,7 @@ describe('GraphQL MCP resources', () => {
       }
       // Executable examples must remain compatible with the actual schema.
       for (const match of text.matchAll(/```graphql\s+([\s\S]*?)```/g)) {
-        expect(validate(buildGraphQLSchema(), parse(match[1])).map(error => error.message), match[1]).toEqual([]);
+        expect(validate(schema, parse(match[1]), [...specifiedRules, NoDeprecatedCustomRule]).map(error => error.message), match[1]).toEqual([]);
       }
     }
   });
@@ -81,7 +81,7 @@ describe('GraphQL MCP resources', () => {
     expect(guide('planning')).toContain('materializes that occurrence automatically');
     expect(guide('planning')).not.toContain('planningActions');
     expect(guide('planning')).not.toContain('FrontMatter');
-    expect(guide('planning')).toContain('saved action handle for durable links');
+    expect(guide('planning')).toContain('original slot through materialization and rescheduling');
     expect(guide('planning')).toContain('PT30M');
     expect(guide('planning')).toContain('/backlog');
     expect(guide('planning')).toContain('without clearing completion or cancellation');
@@ -93,7 +93,7 @@ describe('GraphQL MCP resources', () => {
     expect(guide('setup')).toContain('authorize direct record or manifest edits');
     expect(guide('setup')).toContain('UpdateInstanceInput.body');
     expect(guide('setup')).toContain('UpdateInstanceInput.settings.doneEventTitlePrefix');
-    for (const field of ['automations.upsert', 'automations.remove', 'Instance.execution', 'Automation.log', 'AutomationRun.output']) {
+    for (const field of ['automations.upsert', 'automations.remove', 'Instance.execution', 'Automation.runs', 'AutomationRun.output']) {
       expect(guide('automate')).toContain(field);
     }
     for (const operation of ['status --json', 'start', 'install', 'stop', 'uninstall']) {

@@ -22,7 +22,7 @@ class MemorySource implements DataSource {
     [`actions/2026/${ID}.md`]: '---\nname: Publish website\ncreated: 2026-10-04T09:00\n---\n[Website](../../assets/website.md)\n',
     [`notes/2026/${WEEK}.md`]: [
       '---', 'week: 40', `week_start: ${WEEK}`, 'week_end: 2026-10-04', '---',
-      '---', '```entry', 'created: 2026-10-04T13:00', '```', `Mention #project/${ID}.`,
+      '---', '```entry', 'created: 2026-10-04T13:00', '```', `Mention aside:/project/${ID}.`,
       '---', '```entry', 'created: 2026-10-04T12:00', `projects: [${ID}]`, `actions: [${ID}]`, '```', 'Shared follow-up.',
       '---', '```entry', 'created: 2026-10-04T11:00', `actions: [${ID}]`, '```', '[Action note](../../assets/action-note.md)',
       '---', '```entry', 'created: 2026-10-04T10:00', `projects: [${ID}]`, '```', '[Project note](../../assets/project-note.md)',
@@ -62,7 +62,7 @@ describe('complete entity identity', () => {
     const host = document.body.appendChild(document.createElement('main'));
     const card = renderEntry({
       meta: { created: '2026-10-04T14:00', projects: [ID], actions: [ID] }, weekFile: WEEK,
-      content: `#project/${ID} and #action/${ID}`,
+      content: `aside:/project/${ID} and aside:/action/${ID}`,
     }, opts, host);
     for (const [type, name] of [['project', 'Release program'], ['action', 'Publish website']]) {
       const links = Array.from(card.querySelectorAll<HTMLAnchorElement>(`a[data-ref-type="${type}"]`));

@@ -16,7 +16,8 @@ const port = parentPort!;
 const storage = new RunStorage(workerData.storage);
 let warning: string | undefined;
 const changed = () => port.postMessage({ type: 'status', jobs: delegationStatus(), warning, modelWarnings: warmup.warnings() });
-const runner = new AutomationRunner(storage, changed);
+const runner = new AutomationRunner(storage, changed, (instance, run, directory) =>
+  hostRequest({operation: 'result', instance, run, directory}));
 const scheduler = new AutomationScheduler({ run: async (job, at) => {
   if (job.delegation) await dispatchDelegation(job, at, true); else await runner.run(job, at);
 }, claim: (key, at) => {
@@ -36,14 +37,19 @@ function delegationStatus() {
     ...(delegationErrors.has(job.key) ? {error: delegationErrors.get(job.key)} : {})}));
 }
 const completingDelegations = new Set<Promise<void>>();
-let delegationRequest = 0;
-const delegationReplies = new Map<number, {resolve: (value: any) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>}>();
+let hostRequestId = 0;
+const hostReplies = new Map<number, {resolve: (value: any) => void; reject: (error: Error) => void; timer?: ReturnType<typeof setTimeout>}>();
 function hostRequest(message: Record<string, unknown>): Promise<any> {
-  const requestId = ++delegationRequest;
+  const requestId = ++hostRequestId;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => {delegationReplies.delete(requestId); reject(new Error('Delegation host did not answer within 5 seconds.'));}, AUTOMATION_WORKER_TIMEOUT_MS);
-    delegationReplies.set(requestId, {resolve, reject, timer});
-    port.postMessage({type: 'delegation-request', requestId, ...message});
+    // A durable save may already be underway when a deadline passes. Wait
+    // for its receipt. The controller independently bounds worker shutdown.
+    const timer = message.operation === 'result' ? undefined : setTimeout(() => {
+      hostReplies.delete(requestId);
+      reject(new Error('Delegation host did not answer within 5 seconds.'));
+    }, AUTOMATION_WORKER_TIMEOUT_MS);
+    hostReplies.set(requestId, {resolve, reject, timer});
+    port.postMessage({type: 'host-request', requestId, ...message});
   });
 }
 function dispatchDelegation(source: AutomationSource, at: number, automatic: false): Promise<DelegationDispatchResult>;
@@ -123,9 +129,9 @@ if (process.platform === 'darwin') {
 }
 port.on('message', async message => {
   try {
-    if (message.type === 'delegation-response') {
-      const pending = delegationReplies.get(message.requestId);
-      if (pending) {clearTimeout(pending.timer); delegationReplies.delete(message.requestId);
+    if (message.type === 'host-response') {
+      const pending = hostReplies.get(message.requestId);
+      if (pending) {clearTimeout(pending.timer); hostReplies.delete(message.requestId);
         if (message.error) pending.reject(new Error(message.error)); else pending.resolve(message.value);}
     }
     if (message.type === 'delegate') {

@@ -10,8 +10,8 @@ import { actionLocationIssues, calendarLocation, sameCalendarLocation } from '..
 import { savedEvent } from './calendar-fixture.js';
 import type { CalEvent } from '../src/mcp/calendar/protocol.js';
 
-const office = '#location/?geo=37.7614,-122.4241&postal=Tartine%20Bakery/600%20Guerrero%20St/San%20Francisco/';
-const other = '#location/?geo=51.5,-0.12&postal=London/GB/';
+const office = 'aside:/location/?geo=37.7614,-122.4241&postal=Tartine%20Bakery/600%20Guerrero%20St/San%20Francisco/';
+const other = 'aside:/location/?geo=51.5,-0.12&postal=London/GB/';
 const fixtures: Array<{dir: string; store: Store; sync: CalSync}> = [];
 function editLocation(file: string, value: string): void {
   // YAML may wrap a long quoted scalar over continuation lines.
@@ -55,9 +55,9 @@ function fixture(location: string | undefined = office, floating = false) {
 
 describe('one-way action location export', () => {
   it.each([
-    ['#location/?postal=Tartine%20Bakery/600%20Guerrero%20St/', {title: 'Tartine Bakery, 600 Guerrero St'}],
-    ['#location/?geo=1,2', {title: '1, 2', latitude: 1, longitude: 2}],
-    ['#location/?geo=1,2,3;u=4&postal=Office/', {title: 'Office', latitude: 1, longitude: 2}],
+    ['aside:/location/?postal=Tartine%20Bakery/600%20Guerrero%20St/', {title: 'Tartine Bakery, 600 Guerrero St'}],
+    ['aside:/location/?geo=1,2', {title: '1, 2', latitude: 1, longitude: 2}],
+    ['aside:/location/?geo=1,2,3;u=4&postal=Office/', {title: 'Office', latitude: 1, longitude: 2}],
   ] as const)('maps saved handle %s without looking at its label or body', (location, expected) => {
     expect(calendarLocation(location)).toEqual(expected);
     const desired = desiredFromAction({id: 'meeting', frontMatter: {
@@ -113,7 +113,7 @@ describe('one-way action location export', () => {
   });
 
   it.each([false, true])('converges when the Calendar store discards altitude, preserving the authored handle (floating=%s)', async floating => {
-    const handle = '#location/?geo=37.7614,-122.4241,12.5;u=8&postal=Office/';
+    const handle = 'aside:/location/?geo=37.7614,-122.4241,12.5;u=8&postal=Office/';
     const f = fixture(handle, floating);
     const save = f.upsert.getMockImplementation()!;
     f.upsert.mockImplementation(async args => {

@@ -533,8 +533,8 @@ describe('update_action / update_project', () => {
     for (const expected of [[combined], ['literal', 'id']]) {
       handleUpdateEntry(store, { id: ENTRY, projects: expected });
       store.rebuild();
-      const { entry } = await read(`{ entry(id: "${ENTRY}") { projects { nodes { id } } } }`);
-      const returnedIds: string[] = entry.projects.nodes.map((node: { id: string }) => node.id);
+      const { entry } = await read(`{ entry(id: "${ENTRY}") { projects(relationship: TAGGED) { nodes { project { id } } } } }`);
+      const returnedIds: string[] = entry.projects.nodes.map((node: { project: { id: string } }) => node.project.id);
       expect(returnedIds).toEqual(expected);
       handleUpdateEntry(store, { id: ENTRY, projects: returnedIds, content: 'Replayed relationships.' });
       store.rebuild();

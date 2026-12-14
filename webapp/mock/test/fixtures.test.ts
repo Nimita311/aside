@@ -95,7 +95,7 @@ describe('gallery fixture data', () => {
     const source = new Map(snapshot.artifacts).get(SHOWCASE_IDS.entrySource)!;
     expect(source.frontMatter.name).toBe('Recent decisions');
     expect(source.frontMatter.attachments).toContain('decisions.json');
-    expect(snapshot.instance?.manifest.config?.webapp?.sidebar?.[0].items[0]).toEqual({ label: 'Recent decisions', timeline: `#artifact/${SHOWCASE_IDS.entrySource}/decisions.json` });
+    expect(snapshot.instance?.manifest.config?.webapp?.sidebar?.[0].items[0]).toEqual({ label: 'Recent decisions', timeline: `aside:/artifact/${SHOWCASE_IDS.entrySource}/decisions.json` });
     const text = await readFile(resolve(root, `artifacts/2026/${SHOWCASE_IDS.entrySource}/decisions.json`), 'utf8');
     parseEntrySource(text);
     const base = JSON.parse(text).variables.where;

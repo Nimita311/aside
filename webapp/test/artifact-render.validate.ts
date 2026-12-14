@@ -69,9 +69,9 @@ export function validateArtifactRendering(): { checks: number; failures: string[
   check('entity hashes in raw HTML and link destinations do not create artifact references', literalHtml.querySelectorAll('.artifact-link, .asset-link').length === 0 && literalHtml.querySelector('a')?.getAttribute('href') === artifactHandle(id));
   const entityCode = entry(`\`&#35;artifact/${id}\``);
   check('code preserves the authored entity spelling', entityCode.querySelector('code')?.textContent === `&#35;artifact/${id}`);
-  const invalid = entry('#artifact/2026-02-30-invalid #artifact/2026-10-02-design-review/../file.png');
+  const invalid = entry('aside:/artifact/2026-02-30-invalid aside:/artifact/2026-10-02-design-review/../file.png');
   check('invalid ids and filenames remain ordinary text', invalid.querySelectorAll('a.artifact-link').length === 0);
-  const traversal = entry(`[bad](#artifact/${id}/%2E%2E%2Fsecret) ![bad](#artifact/${id}/%2Fetc%2Fpasswd)`);
+  const traversal = entry(`[bad](aside:/artifact/${id}/%2E%2E%2Fsecret) ![bad](aside:/artifact/${id}/%2Fetc%2Fpasswd)`);
   check('encoded separators cannot resolve artifact links or files', !traversal.querySelector('a.artifact-link, img[data-artifact-handle]'));
   const injection = entry('<span data-entry-id="fake" data-artifact-handle="fake">text</span>');
   check('authored application attributes are stripped', !injection.querySelector('[data-entry-id], [data-artifact-handle]'));
@@ -122,14 +122,14 @@ export function validateArtifactRendering(): { checks: number; failures: string[
   const sourceEntry = '2026-10-02T10:00';
   const entryScoped = renderArtifactDetail(id, artifact, undefined,
     { ...opts, activeFilter: { type: 'entry', id: '2026-10-02T12:00' } },
-    { projects: [], actions: [], backlinks: [`#entry/${sourceEntry}`] });
+    { projects: [], actions: [], backlinks: [`aside:/entry/${sourceEntry}`] });
   const entryBacklink = entryScoped.querySelector<HTMLAnchorElement>('[data-section="Linked from"] + ul a');
-  check('entry backlinks use the shared row label, icon, and hover identity', entryBacklink?.matches('.ref-row.ref-row-entry') && entryBacklink.querySelector('svg') && entryBacklink.querySelector('.tag-text')?.textContent === opts.resolveName('entry', sourceEntry) && entryBacklink.dataset.refType === 'entry' && entryBacklink.dataset.refId === sourceEntry && entryBacklink.title === `#entry/${sourceEntry}`);
+  check('entry backlinks use the shared row label, icon, and hover identity', entryBacklink?.matches('.ref-row.ref-row-entry') && entryBacklink.querySelector('svg') && entryBacklink.querySelector('.tag-text')?.textContent === opts.resolveName('entry', sourceEntry) && entryBacklink.dataset.refType === 'entry' && entryBacklink.dataset.refId === sourceEntry && entryBacklink.title === `aside:/entry/${sourceEntry}`);
   const entryHref = entryBacklink?.getAttribute('href');
   const entryRoute = entryHref && parseRoute(entryHref.replace(/^\//, ''));
   check('entry backlinks leave entry-detail scope in native hrefs', entryRoute && entryRoute.filter === null && entryRoute.doc === null && entryRoute.jump === sourceEntry);
   const projectScoped = renderArtifactDetail(id, artifact, undefined, opts,
-    { projects: [], actions: [], backlinks: [`#entry/${sourceEntry}`] });
+    { projects: [], actions: [], backlinks: [`aside:/entry/${sourceEntry}`] });
   const projectHref = projectScoped.querySelector('a')?.getAttribute('href');
   const projectRoute = projectHref && parseRoute(projectHref.replace(/^\//, ''));
   check('entry backlink hrefs preserve a project timeline scope', projectRoute && projectRoute.filter?.type === 'project' && projectRoute.filter.id === opts.activeFilter!.id && projectRoute.jump === sourceEntry);
@@ -140,7 +140,7 @@ export function validateArtifactRendering(): { checks: number; failures: string[
     ...opts, resolveName: (_type, value) => value === sourceProject ? 'Product' : 'Review',
     refMarks: (type) => type === 'action' ? ['done'] : [],
     onTagClick: (ref) => clicked.push(ref),
-  }, { projects: [], actions: [], backlinks: [`#project/${sourceProject}`, `#action/${sourceAction}`, artifactHandle(other)] });
+  }, { projects: [], actions: [], backlinks: [`aside:/project/${sourceProject}`, `aside:/action/${sourceAction}`, artifactHandle(other)] });
   const sourceRows = [...backlinkSources.querySelectorAll<HTMLAnchorElement>('[data-section="Linked from"] + ul a')];
   check('project and action backlink rows retain names, active state, and lifecycle marks', sourceRows[0].matches('.ref-row.ref-row-project.is-active') && sourceRows[0].querySelector('.tag-text')?.textContent === 'Product' && sourceRows[1].matches('.ref-row.ref-row-action.tag-status-done.tag-status-closed') && sourceRows[1].querySelector('.tag-text')?.textContent === 'Review');
   check('artifact backlink rows resolve their name and retain the canonical handle', sourceRows[2].matches('.ref-row.ref-row-artifact') && sourceRows[2].textContent === 'Related document' && sourceRows[2].title === artifactHandle(other));

@@ -14,6 +14,25 @@ Guides and schema are discoverable without selecting an instance. MCP is the
 default record interface; explicit user requests may use file-based operations.
 Failures are reported rather than silently bypassed through another interface.
 
+## GraphQL
+
+An agent that has learned one record type should be able to predict how the
+others work. Use the same names, shapes, and behavior for shared concepts.
+
+Expose entry tags and mentions symmetrically in both directions. Return each
+related record once with all applicable relationships, even when filtering by one.
+
+Use the entity name for a structured reference and append `Id` or `Ids` for
+bare identifiers. When linking existing records only, use bare IDs. When a
+link also supports inline creation, use an `@oneOf` input with `id` or
+`create`. For multiple links, use an ordered list of the same input type.
+
+An empty association ID filter selects records without that association.
+An empty list of record IDs matches nothing.
+
+Report response completeness separately from mutation success. A complete
+response can describe a partial save. Mutation receipts identify confirmed changes.
+
 ## Public interfaces and extensibility
 
 | Audience | Supported interface |
@@ -31,6 +50,38 @@ rather than discovering the webapp's REST endpoints.
 Local and remote consistency applies to supported interfaces. Data and file
 extensibility follows the [system design](system.md#data-structure).
 
+## Resource references
+
+| Form | Example | Scope |
+| --- | --- | --- |
+| Typed ID | `projects: [2026-10-05-launch]` | Type and scope supplied by the field or operation. |
+| Source-relative URL | `aside:/project/2026-10-05-launch` | Containing checkout for documents, selected instance for commands. |
+| Instance-qualified URL | `aside://work/project/2026-10-05-launch` | Unambiguous [durable instance ID](runtime.md#instances). |
+
+Both URL forms share a path that identifies the resource, including its owner
+where needed. A client can use its default view when it lacks the view requested
+in the query.
+
+A mutation can label the records it creates and use those labels in Markdown
+within the same top-level field. Aside resolves these references to ordinary
+source-relative URLs before writing any records.
+
+Inline mentions use Aside URLs, source-relative within an instance. Recognized
+bare URLs render with the resource name, falling back to the address. Markdown
+labels are preserved and code is literal. Date and location URLs carry values.
+**Copy URL** emits a qualified URL when it resolves to the same resource.
+
+### Regions
+
+An entry, project, action, or artifact can name a section or a block of its
+Markdown with `data-region`. IDs are explicit and unique within the record.
+The path identifies the region independently of heading text and document
+order. Fragments serve navigation only.
+
+GraphQL exposes the region's source Markdown. A link opens it in context.
+A standalone Markdown image embeds its current content, resolving references
+relative to the source record. Unavailable regions stay visible as diagnostics.
+
 ## Artifact SDK
 
 Aside provides `window.aside` before indexed HTML artifact scripts run. A private
@@ -42,11 +93,9 @@ results without credentials or a separate authentication session.
 | `aside.query(document, variables?, options?)` | Read-only GraphQL record queries in the selected instance; returns `data`, `errors`, and completeness metadata. Options may select `operationName`. |
 | `aside.resource(reference)` | Reads an indexed attachment from the selected instance; returns a `Blob` with its media type. |
 
-Resource references are relative attachment filenames, such as `./chart.png`, or
-canonical attachment handles for other artifacts. Relative names resolve against
-the source artifact's attachment directory. The parent validates containment and
-attachment membership; arbitrary URLs, filesystem paths, and other instances are
-outside the SDK contract.
+Resource references are attachment filenames relative to the source artifact,
+such as `./chart.png`, or source-relative Aside attachment URLs. The parent
+validates attachment membership and containment within the selected instance.
 
 Requests are bounded and tied to the active preview and selected instance.
 Replacing or navigating the preview, or switching instances, revokes access and

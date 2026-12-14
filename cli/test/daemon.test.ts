@@ -479,12 +479,12 @@ describe('daemon', () => {
       instance: dir, name: 'create_artifact',
       args: { name: 'Brief', description: 'Current brief', files: [{ source }] },
     });
-    const id = created.text.match(/^artifact: #artifact\/(.+)$/m)![1];
+    const id = created.text.match(/^artifact: aside:\/artifact\/(.+)$/m)![1];
     const folder = join(dir, 'artifacts', id.slice(0, 4), id);
     const metadata = async () => (await b.request<ToolResult>('tool', {
       instance: dir, name: 'query_artifacts', args: { ids: [id], detail: 'metadata' },
     }, { read: true })).text;
-    expect(await metadata()).toContain(`target: #artifact/${id}/old.pdf`);
+    expect(await metadata()).toContain(`target: aside:/artifact/${id}/old.pdf`);
     const replaced = await a.request<ToolResult>('tool', {
       instance: dir, name: 'update_artifact',
       args: { id, files: [{ source: join(folder, 'old.pdf'), filename: 'new.pdf' }], remove_files: ['old.pdf'] },
@@ -493,7 +493,7 @@ describe('daemon', () => {
     expect(existsSync(join(folder, 'old.pdf'))).toBe(false);
     expect(readFileSync(join(folder, 'new.pdf'))).toEqual(bytes);
     expect(await metadata()).toContain('attachments: [new.pdf]');
-    expect(await metadata()).toContain(`target: #artifact/${id}/new.pdf`);
+    expect(await metadata()).toContain(`target: aside:/artifact/${id}/new.pdf`);
 
     // These queries do not ask the host to rebuild, so the attachment watcher
     // must reconcile files added and removed outside the tool handlers.
@@ -501,7 +501,7 @@ describe('daemon', () => {
     await until(async () => (await metadata()).includes('attachments: [extra.pdf, new.pdf]'));
     expect(await metadata()).not.toContain('target:');
     rmSync(join(folder, 'extra.pdf'));
-    await until(async () => (await metadata()).includes(`target: #artifact/${id}/new.pdf`));
+    await until(async () => (await metadata()).includes(`target: aside:/artifact/${id}/new.pdf`));
     expect(await metadata()).toContain('attachments: [new.pdf]');
     await a.request<ToolResult>('tool', {
       instance: dir, name: 'update_artifact', args: { id, remove_files: ['new.pdf'] },
@@ -1212,7 +1212,7 @@ describe.skipIf(!existsSync(BUNDLE))('daemon (bundle)', () => {
       const dir = join(root, 'inst');
       init(dir, { name: 'Bundle', description: 'Bundle instance' });
       expect(aside('daemon', 'status')).toContain('[OK] Daemon stopped');
-      expect(aside('artifact', 'create', '--dir', dir, '--name', 'Plan', '--description', 'A plan')).toContain('#artifact/');
+      expect(aside('artifact', 'create', '--dir', dir, '--name', 'Plan', '--description', 'A plan')).toContain('aside:/artifact/');
       const spawned = aside('daemon', 'status');
       expect(spawned).toContain('[OK] Daemon connection');
       expect(spawned).not.toContain('Background selection');

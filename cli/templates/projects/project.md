@@ -27,9 +27,9 @@ the events and decisions around it.
 
 Work through these starter actions, waiting in the backlog:
 
-- [ ] #action/{{ACTION_ID_CAPTURE}} — capture an entry, just by talking
-- [ ] #action/{{ACTION_ID_PROJECT}} — open a thread for real work
-- [ ] #action/{{ACTION_ID_SCHEDULE}} — block calendar time for an action
+- [ ] aside:/action/{{ACTION_ID_CAPTURE}} — capture an entry, just by talking
+- [ ] aside:/action/{{ACTION_ID_PROJECT}} — open a thread for real work
+- [ ] aside:/action/{{ACTION_ID_SCHEDULE}} — block calendar time for an action
 
 ## Day to day
 

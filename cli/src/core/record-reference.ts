@@ -2,7 +2,7 @@
 import { getMonday, formatDate as toDateStr } from './date.js';
 import type { Entry } from './types.js';
 import { artifactRecordPath } from './artifact-reference.js';
-import { markdownReferenceText } from './markdown.js';
+import { isLocalResourceUrl, markdownResourceUrls, parseResourceUrl } from './resource-url.js';
 
 export type EntityType = 'project' | 'action' | 'entry';
 
@@ -20,32 +20,30 @@ export interface EntityRef {
 // Shared so the filtered flow and the relation map bound inline mentions the
 // same way.
 export const ID_CHAR = '[\\p{L}\\p{N}\\p{M}_-]';
-export const NAMED_HANDLE = new RegExp(`^#(project|action)/(${ID_CHAR}+)$`, 'u');
-const BARE_MENTION = /(?<![\p{L}\p{N}_/\\])#(?:project|action)\/[^\s<>()[\]{}"'`]+/gu;
-
-export function entryEntityIds(entry: Pick<Entry, 'meta' | 'content'>, type: 'project' | 'action'): string[] {
-  const tags = type === 'project' ? entry.meta.projects : entry.meta.actions;
-  const {destinations, prose} = markdownReferenceText(entry.content);
-  const ids = new Set(tags ?? []);
-  const mentions = [...destinations, ...[...prose.matchAll(BARE_MENTION)].map(match => match[0].replace(/[.,;:!?]+$/g, ''))];
-  for (const mention of mentions) {
-    const match = NAMED_HANDLE.exec(safeDecode(mention));
-    if (match?.[1] === type) ids.add(match[2]);
+export function entryMentions(content: string, localAuthority?: string) {
+  const projects = new Set<string>(), actions = new Set<string>();
+  for (const url of markdownResourceUrls(content)) {
+    if (!isLocalResourceUrl(url, localAuthority)) continue;
+    if (url.target.kind === 'project') projects.add(url.target.id);
+    if (url.target.kind === 'action') actions.add(url.target.id);
   }
-  return [...ids];
+  return {projects, actions};
 }
 
-// Whether an entry references an entity — the one rule behind both the filtered
-// flow and the relation map's entry lists, so the two always agree. A project or
-// action matches a front-matter tag or an inline `#project/<id>` / `#action/<id>`
-// mention (bounded by a non-id char, since ids can prefix one another); an entry
-// ref matches only its own id.
+export function entryEntityIds(entry: Pick<Entry, 'meta' | 'content'>, type: 'project' | 'action', localAuthority?: string): string[] {
+  const field = type === 'project' ? 'projects' : 'actions';
+  return [...new Set([...(entry.meta[field] ?? []), ...entryMentions(entry.content, localAuthority)[field]])];
+}
+
+// A project or action matches a front-matter tag or a URL to that resource.
+// An entry ref matches only its own id.
 export function entryReferences(
   entry: { meta: { created: string; projects?: string[]; actions?: string[] }; content: string },
   ref: EntityRef,
+  localAuthority?: string,
 ): boolean {
   if (ref.type === 'entry') return entry.meta.created === ref.id;
-  return entryEntityIds(entry, ref.type).includes(ref.id);
+  return entryEntityIds(entry, ref.type, localAuthority).includes(ref.id);
 }
 
 export function getMondayOfWeek(date: Date): string {
@@ -144,14 +142,23 @@ const MARKDOWN_LINK_RE = /(?<!!)\[([^\]]*)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
 // Collect relative markdown links that resolve inside the data root.
 // Code spans are stripped first so quoted link examples don't become
 // phantom relations — mirroring the renderer, which never linkifies code.
-export function extractAssetLinks(markdown: string, baseFile: string): AssetLink[] {
+export function extractAssetLinks(markdown: string, baseFile: string, localAuthority?: string): AssetLink[] {
   const withoutCode = markdown
     .replace(/^```[\s\S]*?^```/gm, '')
     .replace(/`[^`\n]*`/g, '');
   const links: AssetLink[] = [];
   for (const match of withoutCode.matchAll(MARKDOWN_LINK_RE)) {
-    const path = resolveRelativePath(baseFile, match[2]);
+    const url = parseResourceUrl(match[2]);
+    const path = url?.target.kind === 'asset' && isLocalResourceUrl(url, localAuthority)
+      ? url.target.path : resolveRelativePath(baseFile, match[2]);
     if (path) links.push({ path, title: match[1] || assetDisplayName(path) });
+  }
+  const seen = new Set(links.map(link => link.path));
+  for (const url of markdownResourceUrls(markdown)) {
+    if (url.target.kind !== 'asset' || !isLocalResourceUrl(url, localAuthority) || seen.has(url.target.path)) continue;
+    const {path} = url.target;
+    links.push({path, title: assetDisplayName(path)});
+    seen.add(path);
   }
   return links;
 }

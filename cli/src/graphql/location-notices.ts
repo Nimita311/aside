@@ -17,7 +17,7 @@ export function missingLocationGeoNotices(nodes: Iterable<RecordNode>): Location
     // Location enrichment is advisory. A failure to inspect content must not
     // obscure already-confirmed mutation effects or require a write retry.
     let locations: ReturnType<typeof extractLocationReferences> = [];
-    if (typeof markdown === 'string' && markdown.includes('#location/')) {
+    if (typeof markdown === 'string' && markdown.includes('aside:/location/')) {
       try { locations = extractLocationReferences(markdown); }
       catch { /* A structured location can still produce its independent notice. */ }
     }

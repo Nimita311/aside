@@ -1,6 +1,6 @@
 # Configuration and defaults
 
-Sources: [parser](../cli/src/core/parser.ts) · [instance registry](../cli/src/mcp/instance-registry.ts) · [execution configuration](../cli/src/core/automation.ts).
+Sources: [configuration ownership](../design/runtime.md#instances) · [parser](../cli/src/core/parser.ts) · [instance registry](../cli/src/mcp/instance-registry.ts) · [execution configuration](../cli/src/core/automation.ts).
 
 ## Workspace selection
 
@@ -51,8 +51,8 @@ Location: manifest [`config`](frontmatter.md#instance-manifest). Read effective 
 | Title-prefix settings | An explicit string pins the prefix, including the current default or an empty string. GraphQL null restores inheritance. |
 | Sidebar sections | Ordered list of `{title?, items}`. |
 | Sidebar item | Optional `label`; exactly one of `timeline` or `entity`. |
-| Timeline target | Native smart target, literal search, Aside timeline URL, or exact query attachment handle. |
-| Entity target | Record/content page. |
+| Timeline target | Timeline URL, literal search, or exact query attachment URL. |
+| Entity target | Aside URL for a record or content page. |
 | Built-ins | Entries and Overview exist independently of sidebar declarations. |
 | Sidebar update | Omit to preserve; `[]` clears; supplied list replaces after validation. |
 | Pin/unpin | Updates the same persisted declaration. |
@@ -68,9 +68,9 @@ config:
       - title: Focus
         items:
           - label: Decisions
-            timeline: "#artifact/2026-10-12-decisions/query.json"
+            timeline: "aside:/artifact/2026-10-12-decisions/query.json"
           - label: Project brief
-            entity: "#project/2026-10-12-aurora"
+            entity: "aside:/project/2026-10-12-aurora"
 ```
 
 ## Execution settings
@@ -79,7 +79,7 @@ config:
 | --- | --- |
 | Source / owners | Instance-root `.aside`; applies to instance, project, and action jobs. |
 | `execution.cwd` | Instance root by default; relative values resolve there. |
-| `execution.models` | Named built-in selections or custom commands. |
+| `execution.models` | Device-local names for custom model commands. An existing name can also select a built-in. See [model selection guidance](../design/planning.md#automation). |
 | Published context | Lifecycle supplies context to discovery and launches. |
 | Malformed context | Diagnose failure; do not silently change working directory. |
 
@@ -87,8 +87,6 @@ config:
 execution:
   cwd: ..
   models:
-    digest:
-      model: CLAUDE_SONNET
     external:
       command: my-agent
       args: [run, --non-interactive]
@@ -96,7 +94,7 @@ execution:
 
 | Item | Behavior |
 | --- | --- |
-| Named selection | Exactly one built-in `model`, or `command` with optional string `args`; no alias chaining. |
+| Named selection | Define `command` with optional string `args`, or `model` with a built-in identifier. Each name resolves in one step. |
 | Names | GraphQL identifier syntax; reserve `CODEX_`, `CLAUDE_`, `__`, `true`, `false`, `null`. |
 | Built-ins | Vendor-discovered identifiers, prefixed/normalized; no fixed Aside aliases. |
 | Catalog | `Instance.execution.models`; `refresh: true` rechecks after provider/context changes. |
@@ -209,7 +207,7 @@ Source: [system-config.ts](../cli/src/core/system-config.ts). Fixed operational 
 | Calendar lock / shutdown flush / helper | 15 s / 10 s / 30 s |
 | Geocoding helper / queue | 30 s / 16 waiting |
 | Model discovery | 15 s, 1 MiB output, 500 choices |
-| Automation prompt / output | 1 MiB prompt; 10 MiB per output stream |
+| Automation prompt / output | 1 MiB for the full prompt including execution context, 10 MiB per output stream and final answer, 20 MiB per agent event for answer extraction |
 | Automation teardown | SIGTERM then up to 2 s before SIGKILL on POSIX |
 | Source refresh / attachment poll | 100 ms debounce / 500 ms |
 | Browser checks | 60 s while visible plus focus checks; every tenth timed check full (every thirtieth without validators) |

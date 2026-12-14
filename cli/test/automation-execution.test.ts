@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, createWriteStream, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { Writable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { AutomationRunner, modelCommand } from '../src/automation/execution.js';
+import { AgentAnswer } from '../src/automation/agent-answer.js';
+import { AUTOMATION_OUTPUT_MAX_BYTES, AUTOMATION_PROMPT_MAX_BYTES } from '../src/core/system-config.js';
 import { RunStorage } from '../src/automation/storage.js';
 import { compileSchedule } from '../src/automation/schedule.js';
 import * as models from '../src/automation/models.js';
@@ -25,6 +27,7 @@ const nativeCreateWriteStream = vi.mocked(createWriteStream).getMockImplementati
 let root: string, storage: RunStorage, runner: AutomationRunner;
 beforeEach(() => { vi.mocked(createWriteStream).mockReset().mockImplementation(nativeCreateWriteStream);
   root = realpathSync(mkdtempSync('/tmp/aside-automation-exec-'));
+  writeFileSync(join(root, 'aside.md'), '---\nid: work\n---\n');
   mkdirSync(join(root, 'artifacts', '2026'), {recursive: true});
   writeFileSync(join(root, 'artifacts', '2026', '2026-10-08-instructions.md'), '---\nname: Instructions\ncreated: 2026-10-08T12:00\n---\n\nOrganize this project.');
   storage = new RunStorage(join(root, 'runs')); runner = new AutomationRunner(storage); });
@@ -86,6 +89,111 @@ function cleanFixture(pids: {pid: number; leader: number} | undefined): void {
   try { process.kill(-pids.leader, 'SIGKILL'); } catch {}
   try { process.kill(pids.pid, 'SIGKILL'); } catch {}
 }
+describe('automation output capture', () => {
+  function agent(engine: 'codex' | 'claude', body: string): ScheduledJob {
+    script(engine, body);
+    vi.stubEnv('PATH', root + delimiter + process.env.PATH);
+    vi.spyOn(models, 'builtinModel').mockReturnValue({engine, model: 'test'});
+    const task = job({model: engine.toUpperCase() + '_TEST', prompt: '2026-10-08-instructions'});
+    task.definition.resultProjects = ['2026-10-08-notes'];
+    return task;
+  }
+
+  it('fails a zero-exit agent that closes stdin during prompt delivery', async () => {
+    const task = agent('codex', 'process.exit(0);');
+    const file = join(root, 'artifacts', '2026', '2026-10-08-instructions.md');
+    writeFileSync(file, readFileSync(file, 'utf8') + 'x'.repeat(AUTOMATION_PROMPT_MAX_BYTES - 1024));
+    const run = await runner.launch(task, Date.now()).done;
+    expect(run).toMatchObject({exitCode: 0, status: 'failed', error: expect.stringContaining('full agent prompt')});
+  });
+
+  it('extracts the final agent answer past the retained log limit and flags only overflowing streams', async () => {
+    const task = agent('codex', `
+      console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',phase:'commentary',text:'working'}}));
+      console.log(JSON.stringify({type:'item.completed',item:{type:'command_execution',aggregated_output:'x'.repeat(${AUTOMATION_OUTPUT_MAX_BYTES})}}));
+      process.stderr.write('y'.repeat(${AUTOMATION_OUTPUT_MAX_BYTES}));
+      process.stdout.write(JSON.stringify({type:'item.completed',item:{type:'agent_message',phase:'final_answer',text:'**Done**'}}));
+    `);
+    const {directory, done} = runner.launch(task, Date.now());
+    expect(await done).toMatchObject({status: 'succeeded', truncated: ['stdout']});
+    expect(statSync(join(directory, 'stdout.log')).size).toBe(AUTOMATION_OUTPUT_MAX_BYTES);
+    expect(statSync(join(directory, 'stderr.log')).size).toBe(AUTOMATION_OUTPUT_MAX_BYTES);
+    expect(readFileSync(join(directory, 'answer.md'), 'utf8')).toBe('**Done**');
+  });
+
+  it('captures only successful Claude results, preserving Markdown and whitespace', async () => {
+    const task = agent('claude', `
+      console.log(JSON.stringify({type:'assistant',message:{content:[{type:'text',text:'working'}]}}));
+      console.log(JSON.stringify({type:'result',subtype:'success',is_error:false,result:'  **Done**  '}));
+    `);
+    const {directory, done} = runner.launch(task, Date.now());
+    expect((await done).status).toBe('succeeded');
+    expect(readFileSync(join(directory, 'answer.md'), 'utf8')).toBe('  **Done**  ');
+    task.definition.resultProjects = [];
+    const disabled = runner.launch(task, Date.now());
+    await disabled.done;
+    expect(existsSync(join(disabled.directory, 'answer.md'))).toBe(false);
+  });
+
+  it('keeps custom agent output literal even if it looks like a built-in result', async () => {
+    const line = JSON.stringify({type: 'result', subtype: 'success', result: '**Done**'});
+    const command = script('custom', `console.log(${JSON.stringify(line)});`);
+    writeFileSync(join(root, '.aside'), `execution:\n  models:\n    external:\n      command: ${JSON.stringify(command)}\n`);
+    const task = job({model: 'external', prompt: '2026-10-08-instructions'});
+    task.definition.resultProjects = ['2026-10-08-notes'];
+    const {directory, done} = runner.launch(task, Date.now());
+    expect((await done).status).toBe('succeeded');
+    expect(readFileSync(join(directory, 'stdout.log'), 'utf8')).toBe(line + '\n');
+    expect(existsSync(join(directory, 'answer.md'))).toBe(false);
+  });
+
+  it.each([
+    ['failed process', {type: 'result', subtype: 'success', result: 'ignore'}, 1],
+    ['whitespace', {type: 'result', subtype: 'success', result: '  \n'}, 0],
+    ['error result', {type: 'result', subtype: 'success', is_error: true, result: 'ignore'}, 0],
+  ] as const)('does not publish an answer for %s', async (_name, event, exit) => {
+    const task = agent('claude', `console.log(JSON.stringify(${JSON.stringify(event)})); process.exitCode=${exit};`);
+    const {directory, done} = runner.launch(task, Date.now());
+    expect((await done).exitCode).toBe(exit);
+    expect(existsSync(join(directory, 'answer.md'))).toBe(false);
+  });
+
+  it('keeps malformed or partial JSON out of the timeline without changing process status', async () => {
+    const task = agent('codex', `
+      console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'old'}}));
+      process.stdout.write('{"type":"item.completed","item":');
+    `);
+    const {directory, done} = runner.launch(task, Date.now());
+    expect(await done).toMatchObject({status: 'succeeded', resultError: expect.stringContaining('Invalid agent output')});
+    expect(existsSync(join(directory, 'answer.md'))).toBe(false);
+  });
+
+  it('decodes split UTF-8 and keeps the last unphased Codex message', () => {
+    const capture = new AgentAnswer('codex');
+    const line = (text: string) => JSON.stringify({type: 'item.completed', item: {type: 'agent_message', text}});
+    const stream = Buffer.from([line('old'), line('🛠️')].join('\r\n'));
+    for (const byte of stream) capture.write(Buffer.from([byte]));
+    expect(capture.finish()).toEqual({text: '🛠️', truncated: false});
+  });
+
+  it('discards oversized events and resumes at the next complete line', () => {
+    const capture = new AgentAnswer('codex');
+    const chunk = Buffer.alloc(AUTOMATION_OUTPUT_MAX_BYTES, 'x');
+    for (let i = 0; i < 3; i++) capture.write(chunk);
+    capture.write(Buffer.from('\n{"type":"item.completed","item":{"type":"agent_message","text":"Done"}}\n'));
+    expect(capture.finish()).toEqual({text: 'Done', truncated: false});
+  });
+
+  it('truncates the decoded answer at a complete UTF-8 character', () => {
+    const capture = new AgentAnswer('claude');
+    const prefix = 'a'.repeat(AUTOMATION_OUTPUT_MAX_BYTES - 1);
+    capture.write(Buffer.from(JSON.stringify({type: 'result', subtype: 'success', result: prefix + '🔧'})));
+    const answer = capture.finish();
+    expect(answer.truncated).toBe(true);
+    expect(answer.text === prefix).toBe(true);
+  });
+});
+
 describe('automation execution', () => {
   it('records missing lifecycle settings as a failure without reopening instance configuration or launching work', async () => {
     const marker = join(root, 'launched');
@@ -105,31 +213,73 @@ describe('automation execution', () => {
     expect(JSON.parse(readFileSync(join(run.directory, 'stdout.log'), 'utf8'))).toEqual({ cwd: root, args: ['$(touch should-not-exist)', 'a b'] });
     expect(run.cwd).toBe(root);
   });
-  it('passes source and artifact pointers with explicitly published execution settings', async () => {
-    mkdirSync(join(root, 'artifacts', '2026'), { recursive: true });
+  it('resolves current instructions at each launch and retains the exact prompt across edits', async () => {
     const artifact = join(root, 'artifacts', '2026', '2026-10-08-instructions.md');
-    writeFileSync(artifact, '---\nname: Instructions\ncreated: 2026-10-08T12:00\n---\n\nOrganize this project.');
     const fake = script('fake-agent.js', "let prompt=''; process.stdin.on('data', chunk=>prompt+=chunk); process.stdin.on('end',()=>console.log(JSON.stringify({cwd:process.cwd(),prompt,args:process.argv.slice(2)}))); ");
     const config = (cwd: string) => writeFileSync(join(root, '.aside'), `execution:\n  cwd: ${cwd}\n  models:\n    external:\n      command: ${JSON.stringify(fake)}\n      args: [fake-mode]\n`);
     config('.');
-    const task = job({ model: 'external', prompt: '#artifact/2026-10-08-instructions' });
-    task.key = JSON.stringify([root, task.definedIn, 'digest']);
+    const task = job({ model: 'external', prompt: '2026-10-08-instructions' });
+    task.key = JSON.stringify([root, task.definedIn, 'daily/digest #1']);
     await runner.run(task, Date.now());
     const [first] = storage.history();
     const output = JSON.parse(readFileSync(join(first.directory, 'stdout.log'), 'utf8'));
     expect(output.cwd).toBe(root); expect(output.args).toEqual(['fake-mode']);
-    expect(output.prompt).toBe("This is an Aside automation execution. The user scheduled this work to run automatically. Follow the user's instructions autonomously.\n\nInstance: work\nProject: #project/2026-10-08-notes\nAutomation name: digest\nUser's instruction: #artifact/2026-10-08-instructions");
+    expect(output.prompt).toBe("This is an Aside automation execution. The user scheduled this work to run automatically. Follow the user's instructions autonomously.\n\nAutomation: aside://work/project/2026-10-08-notes/automation/daily%2Fdigest%20%231\n\nThe following user instructions are reproduced verbatim from aside://work/artifact/2026-10-08-instructions\n\nOrganize this project.");
     expect(first.prompt).toBe(output.prompt);
     mkdirSync(join(root, 'elsewhere')); config('elsewhere');
     writeFileSync(artifact, '---\nname: Instructions\ncreated: 2026-10-08T12:00\n---\n\nUse current instructions.');
     task.executionContext = readExecutionContextSnapshot(root);
     await runner.run(task, Date.now());
     const second = storage.history().find(run => run.id !== first.id)!;
-    expect(second.cwd).toBe(join(root, 'elsewhere')); expect(second.prompt).toBe(first.prompt);
+    expect(second.cwd).toBe(join(root, 'elsewhere')); expect(second.prompt).toBe(first.prompt!.replace('Organize this project.', 'Use current instructions.'));
     rmSync(artifact);
     await runner.run(task, Date.now());
     const third = storage.history().find(run => run.id !== first.id && run.id !== second.id)!;
-    expect(third.status).toBe('succeeded'); expect(third.prompt).toBe(first.prompt);
+    expect(third.status).toBe('failed');
+    expect(third.error).toContain('2026-10-08-instructions');
+    expect(third.pid).toBeUndefined();
+    expect(third.prompt).toBeUndefined();
+    expect(storage.history().find(run => run.id === first.id)!.prompt).toBe(output.prompt);
+  });
+  it.each([
+    ['invalid YAML', /instructions.*2026-10-08-instructions/i],
+    ['invalid UTF-8', /encoded data|utf-8/i],
+    ['oversized wrapper', /including execution context/],
+    ['symlink', /symlink/i],
+    ['changed instance', /identity/],
+    ['ambiguous instance', /identity/],
+    ['duplicate artifact', /duplicate artifact ID/i],
+    ['invalid attachment', /encoded data|utf-8/i],
+    ['oversized attachment', /at most/],
+  ] as const)('rejects %s before launching the agent', async (state, error) => {
+    const id = '2026-10-08-instructions';
+    const directory = join(root, 'artifacts', '2026', id);
+    const file = directory + '.md';
+    const header = '---\nname: Instructions\ncreated: 2026-10-08T12:00\n---\n\n';
+    const marker = join(root, 'unexpected-launch');
+    const command = script('agent.cjs', `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'launched');`);
+    writeFileSync(join(root, '.aside'), JSON.stringify({execution: {models: {external: {command}}}}));
+    const task = job({model: 'external', prompt: id});
+    if (state === 'changed instance') writeFileSync(join(root, 'aside.md'), '---\nid: other\n---\n');
+    else if (state === 'ambiguous instance') writeFileSync(join(root, 'aside.md'), '---\nid: other\nid: work\n---\n');
+    else if (state === 'duplicate artifact') {
+      mkdirSync(join(root, 'artifacts', '2027'));
+      writeFileSync(join(root, 'artifacts', '2027', id + '.md'), header + 'Conflicting instructions.');
+    } else if (state === 'invalid YAML') writeFileSync(file, '---\nname: [invalid\n---\nDo not launch.');
+    else if (state === 'invalid UTF-8') writeFileSync(file, Buffer.concat([Buffer.from(header), Buffer.from([0xff])]));
+    else if (state === 'oversized wrapper') writeFileSync(file, header + 'é'.repeat(AUTOMATION_PROMPT_MAX_BYTES / 2));
+    else if (state === 'symlink') {rmSync(file); symlinkSync(join(root, 'aside.md'), file);}
+    else {
+      writeFileSync(file, header);
+      mkdirSync(directory);
+      writeFileSync(join(directory, 'prompt.txt'), state === 'invalid attachment' ? Buffer.from([0xff]) : Buffer.alloc(AUTOMATION_PROMPT_MAX_BYTES + 1, 'x'));
+    }
+    const run = await runner.launch(task, Date.now()).done;
+    expect(run.status).toBe('failed');
+    expect(run.error).toMatch(error);
+    expect(run.pid).toBeUndefined();
+    expect(run.prompt).toBeUndefined();
+    expect(existsSync(marker)).toBe(false);
   });
   it.each(['codex', 'claude'] as const)('launches built-in %s with its exact vendor ID and wrapped prompt', async engine => {
     script(engine, "let prompt=''; process.stdin.on('data', chunk=>prompt+=chunk); process.stdin.on('end',()=>console.log(JSON.stringify({cwd:process.cwd(),prompt,args:process.argv.slice(2)}))); ");
@@ -137,7 +287,7 @@ describe('automation execution', () => {
     const vendorModel = 'custom/model-v2:latest';
     const name = engine === 'codex' ? 'CODEX_CUSTOM_MODEL_V2_LATEST' : 'CLAUDE_CUSTOM_MODEL_V2_LATEST';
     const lookup = vi.spyOn(models, 'builtinModel').mockReturnValue({ engine, model: vendorModel });
-    await runner.run(job({ model: name, prompt: '#artifact/2026-10-08-instructions' }), Date.now());
+    await runner.run(job({ model: name, prompt: '2026-10-08-instructions' }), Date.now());
     const [run] = storage.history(); expect(run.status).toBe('succeeded');
     const output = JSON.parse(readFileSync(join(run.directory, 'stdout.log'), 'utf8'));
     expect(lookup).toHaveBeenCalledWith(name, root);
@@ -145,9 +295,8 @@ describe('automation execution', () => {
     expect(output.args).toEqual(modelCommand({ engine, model: vendorModel }).args);
     expect(output.args.slice(output.args.indexOf('--model'), output.args.indexOf('--model') + 2)).toEqual(['--model', vendorModel]);
     expect(output.prompt).toContain('This is an Aside automation execution.');
-    expect(output.prompt).toContain('Instance: work\nProject: #project/2026-10-08-notes');
-    expect(output.prompt).toContain("User's instruction: #artifact/2026-10-08-instructions");
-    expect(output.prompt).not.toContain('Organize this project.');
+    expect(output.prompt).toContain('Automation: aside://work/project/2026-10-08-notes/automation/test');
+    expect(output.prompt).toContain('from aside://work/artifact/2026-10-08-instructions\n\nOrganize this project.');
     expect(run.model).toEqual({ name, engine, model: vendorModel });
     expect(run.command).toBe(engine);
     expect(run.prompt).toBe(output.prompt);
@@ -164,7 +313,7 @@ describe('automation execution', () => {
     discover.mockImplementation(async () => []);
     expect((await catalog.for(root, {executionContext: readExecutionContextSnapshot(root), refresh: true })).models).not.toContainEqual(expect.objectContaining({ name }));
     discover.mockClear();
-    await runner.run(job({ model: name, prompt: '#artifact/2026-10-08-instructions' }), Date.now());
+    await runner.run(job({ model: name, prompt: '2026-10-08-instructions' }), Date.now());
     expect(discover).not.toHaveBeenCalled();
     const [run] = storage.history(); expect(run.status).toBe('succeeded');
     const args = JSON.parse(readFileSync(join(run.directory, 'stdout.log'), 'utf8')) as string[];
@@ -177,7 +326,7 @@ describe('automation execution', () => {
     vi.stubEnv('PATH', root + delimiter + process.env.PATH);
     mkdirSync(join(root, 'elsewhere'));
     writeFileSync(join(root, '.aside'), 'execution:\n  cwd: elsewhere\n  models:\n    writing:\n      model: CLAUDE_SONNET\n');
-    await runner.run(job({ model: 'writing', prompt: '#artifact/2026-10-08-instructions' }), Date.now());
+    await runner.run(job({ model: 'writing', prompt: '2026-10-08-instructions' }), Date.now());
     const [run] = storage.history(); expect(run.status).toBe('succeeded');
     const output = JSON.parse(readFileSync(join(run.directory, 'stdout.log'), 'utf8'));
     expect(output.cwd).toBe(join(root, 'elsewhere'));
@@ -187,15 +336,23 @@ describe('automation execution', () => {
   it('records a missing executable and exact unknown model names as failed', async () => {
     vi.stubEnv('PATH', root);
     const lookup = vi.spyOn(models, 'builtinModel').mockReturnValue({ engine: 'claude', model: 'sonnet' });
-    await runner.run(job({ model: 'CLAUDE_SONNET', prompt: '#artifact/2026-10-08-instructions' }), Date.now());
+    await runner.run(job({ model: 'CLAUDE_SONNET', prompt: '2026-10-08-instructions' }), Date.now());
     expect(storage.history()[0].error).toContain('ENOENT');
+    expect(storage.history()[0].prompt).toBeUndefined();
     lookup.mockReturnValue(undefined);
     writeFileSync(join(root, '.aside'), 'execution:\n  models: {}\n');
     for (const name of ['codex', 'constructor', 'CODEX_UNDISCOVERED']) {
-      await runner.run(job({ model: name, prompt: '#artifact/2026-10-08-instructions' }), Date.now());
+      await runner.run(job({ model: name, prompt: '2026-10-08-instructions' }), Date.now());
       expect(storage.history().some(run => run.error?.includes(`Model "${name}" is not configured`))).toBe(true);
     }
     expect(storage.history().every(run => run.status === 'failed')).toBe(true);
+  });
+  it('leaves the launched prompt unset when an explicit model command cannot spawn', async () => {
+    writeFileSync(join(root, '.aside'), 'execution:\n  models:\n    external:\n      command: ./missing-agent\n');
+    const {record, done} = runner.launch(job({model: 'external', prompt: '2026-10-08-instructions'}), Date.now());
+    expect(record.prompt).toBeUndefined();
+    expect(await done).toMatchObject({status: 'failed', error: expect.stringContaining('ENOENT')});
+    expect(storage.history()[0].prompt).toBeUndefined();
   });
   it('never launches a vendor CLI planted in the execution cwd through a relative PATH entry', async () => {
     mkdirSync(join(root, 'elsewhere')); writeFileSync(join(root, '.aside'), 'execution:\n  cwd: elsewhere\n');
@@ -203,7 +360,7 @@ describe('automation execution', () => {
     writeFileSync(planted, '#!/bin/sh\necho planted\n'); chmodSync(planted, 0o700);
     vi.stubEnv('PATH', `.${delimiter}elsewhere${delimiter}`);
     vi.spyOn(models, 'builtinModel').mockReturnValue({ engine: 'claude', model: 'sonnet' });
-    await runner.run(job({ model: 'CLAUDE_SONNET', prompt: '#artifact/2026-10-08-instructions' }), Date.now());
+    await runner.run(job({ model: 'CLAUDE_SONNET', prompt: '2026-10-08-instructions' }), Date.now());
     await runner.run(job({ script: 'claude' }), Date.now());
     for (const run of storage.history()) {
       expect(run.status).toBe('failed'); expect(run.error).toContain('ENOENT');
@@ -211,7 +368,7 @@ describe('automation execution', () => {
     }
   });
   it('records missing named models and bad configuration as failed, without invoking an agent', async () => {
-    await runner.run(job({ model: 'external', prompt: '#artifact/2026-10-08-instructions' }), Date.now());
+    await runner.run(job({ model: 'external', prompt: '2026-10-08-instructions' }), Date.now());
     expect(storage.history()[0].error).toMatch(/not configured/);
     writeFileSync(join(root, '.aside'), 'execution:\n  cwd: [wrong]\n');
     await runner.run(job({ script: 'echo' }), Date.now());
@@ -344,7 +501,7 @@ describe('automation execution', () => {
     expect(storage.history()[0].status).toBe('running');
   });
   it('preserves all automation declarations during project updates and notifies the scheduler immediately', () => {
-    const declarations = { digest: { schedule: { cron: '0 8 * * *' }, run: { model: 'external', prompt: '#artifact/2026-10-08-instructions' } }, typo: { enabled: 'false' } };
+    const declarations = { digest: { schedule: { cron: '0 8 * * *' }, run: { model: 'external', prompt: '2026-10-08-instructions' } }, typo: { enabled: 'false' } };
     const fm = { name: 'Notes', created: '2026-10-08T12:00', automations: declarations };
     expect(parseProjectFile(serializeProject(fm, 'Body')).value.frontMatter.automations).toEqual(declarations);
     expect(parseManifest('---\nid: work\nautomations:\n  test: {}\n---').value.automations).toEqual({ test: {} });

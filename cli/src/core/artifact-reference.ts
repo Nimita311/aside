@@ -1,7 +1,7 @@
 import { toKebabCase } from './slug.js';
 import { isCalendarDate } from './scheduling.js';
 import type { Artifact } from './types.js';
-import { markdownReferenceText, unescapeMarkdown } from './markdown.js';
+import { formatResourceUrl, isLocalResourceUrl, markdownResourceCandidates, parseResourceUrl, type ResourceUrl } from './resource-url.js';
 
 export interface ArtifactReference {
   id: string;
@@ -38,40 +38,37 @@ export function assertAttachmentFilename(filename: string): void {
 export function artifactHandle(id: string, filename?: string): string {
   assertArtifactId(id);
   if (filename !== undefined) assertAttachmentFilename(filename);
-  const segment = filename === undefined ? '' : encodeURIComponent(filename)
-    .replace(/[!'()*]/g, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)
-    .replace(/\.+$/, dots => '%2E'.repeat(dots.length));
-  return `#artifact/${id}${filename === undefined ? '' : `/${segment}`}`;
+  return formatResourceUrl({ target: { kind: 'artifact', id, filename } });
 }
 
-export function parseArtifactHandle(target: string): ArtifactReference | undefined {
-  if (!target.startsWith('#artifact/')) return undefined;
-  const rest = target.slice('#artifact/'.length);
-  const slash = rest.indexOf('/');
-  const decode = (s: string) => {
-    try { return decodeURIComponent(unescapeMarkdown(s)); }
-    catch { return s; }
-  };
-  return slash < 0
-    ? { id: decode(rest) }
-    : { id: decode(rest.slice(0, slash)), filename: decode(rest.slice(slash + 1)) };
+export function parseArtifactHandle(target: string, localAuthority?: string): ArtifactReference | undefined {
+  const url = parseResourceUrl(target);
+  if (url?.region === undefined) return artifactReference(url, localAuthority);
 }
 
-export function extractArtifactReferences(markdown: string): ArtifactReference[] {
-  const { destinations, prose } = markdownReferenceText(markdown);
-  const out: ArtifactReference[] = [];
-  // Explicit Markdown destinations retain filename punctuation and allow
-  // angle-bracket destinations containing spaces. Nested escaped parentheses
-  // are handled by the small balanced scan rather than a URL-ending regex.
-  for (const destination of destinations) {
-    const ref = parseArtifactHandle(destination);
-    if (ref) out.push(ref);
-  }
-  for (const bare of prose.matchAll(/(?<![\p{L}\p{N}_/\\])#artifact\/[^\s<>()[\]{}"'`]+/gu)) {
-    const ref = parseArtifactHandle(bare[0].replace(/[.,;:!?]+$/g, ''));
-    if (ref) out.push(ref);
-  }
-  return out;
+function artifactReference(url: ResourceUrl | undefined, localAuthority?: string): ArtifactReference | undefined {
+  if (url?.target.kind !== 'artifact' || !isLocalResourceUrl(url, localAuthority)) return;
+  const { id, filename } = url.target;
+  return filename === undefined ? { id } : { id, filename };
+}
+
+export function extractArtifactReferences(markdown: string, localAuthority?: string): ArtifactReference[] {
+  return markdownResourceCandidates(markdown).flatMap(destination => {
+    const ref = artifactReference(parseResourceUrl(destination), localAuthority);
+    if (ref) return [ref];
+    // Preserve unusable local attachment spellings for the validator, without
+    // interpreting them as URLs or passing them to filesystem operations.
+    const match = /^aside:(?:\/\/([^/?#]+))?\/artifact\/([^/?#]+)(?:\/([^?#]*))?(?:[?#].*)?$/i.exec(destination);
+    if (!match || /\s/.test(destination) || match[1] !== undefined && match[1] !== localAuthority) return [];
+    try {
+      const id = decodeURIComponent(match[2]);
+      const filename = match[3] === undefined ? undefined : decodeURIComponent(match[3]);
+      try {
+        artifactHandle(id, filename);
+        return [];
+      } catch { return [filename === undefined ? { id } : { id, filename }]; }
+    } catch { return []; }
+  });
 }
 
 export function artifactRecordPath(id: string): string {

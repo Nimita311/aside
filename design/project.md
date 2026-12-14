@@ -66,9 +66,9 @@ The Markdown body after the front matter contains durable facts about the projec
 
 ### Related projects
 
-Project relationships are open-ended; their descriptions explain their meaning.
-They can support discoverability. When a relationship represents hierarchy,
-declare it from the higher-level project to the lower-level project.
+Project relationships are open-ended. Their descriptions explain what each
+link means. For hierarchy, link from the higher-level project to the lower-level
+project. The directed graph allows cycles, so traversals must handle revisits.
 
 ### Index
 
@@ -89,7 +89,7 @@ MCP maintains the index when projects are created or updated, using the agent's 
 
 These are computed from entity records and references:
 
-- **Timeline**: all entries where this project appears in the `projects` metadata field, in chronological order (oldest first)
+- **Timeline**: [matching entries](note.md#inline-mentions), in chronological order (oldest first)
 - **Actions**: all actions that co-occur with this project in entries
 - **Related projects**: both explicit (from `related_projects`) and implicit (projects that frequently co-occur in entries)
 - **Artifacts**: content linked to the project through [artifact references](artifact.md#references-and-rendering)

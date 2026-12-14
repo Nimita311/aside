@@ -32,10 +32,10 @@ describe('GraphQL native entry browsing', () => {
       actions: [{ name: 'Task', description: 'Task' }],
     }, new Date(2026, 9, 1, 10));
     tagged = first.entryId; project = first.createdProjectIds[0]; action = first.createdActionIds[0];
-    inline = capture(2, `NEEDLE c++ [x].* with [context](#project/${project}) and #action/${action}.`);
-    code = capture(3, `Needle inside code: \`#project/${project}\` and \`#action/${action}\`.`);
-    prefix = capture(4, `Needle unrelated #project/${project}-other and #action/${action}-other.`);
-    description = capture(5, `#project/${project}`, 'Needle C++ [x].* exists only in the index');
+    inline = capture(2, `NEEDLE c++ [x].* with [context](aside:/project/${project}) and aside:/action/${action}.`);
+    code = capture(3, `Needle inside code: \`aside:/project/${project}\` and \`aside:/action/${action}\`.`);
+    prefix = capture(4, `Needle unrelated aside:/project/${project}-other and aside:/action/${action}-other.`);
+    description = capture(5, `aside:/project/${project}`, 'Needle C++ [x].* exists only in the index');
   });
   afterEach(() => { store.close(); vi.restoreAllMocks(); rmSync(dir, { recursive: true, force: true }); });
 

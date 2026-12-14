@@ -57,7 +57,7 @@ describe('gallery scenario catalogue', () => {
     expect(state('entry-detail')).toMatchObject({ filter: { type: 'entry', id: '2026-10-18T09:30' } });
     expect(state('typography-in-project')).toMatchObject({ filter: { type: 'project' }, doc: { kind: 'artifact' } });
     expect(state('raw-asset')).toMatchObject({ filter: null, doc: { kind: 'asset' } });
-    const source = '#artifact/2026-10-12-recent-decisions/decisions.json';
+    const source = 'aside:/artifact/2026-10-12-recent-decisions/decisions.json';
     expect(state('query-source')).toMatchObject({ filter: null, doc: null, source });
     expect(state('query-source-scoped')).toMatchObject({ filter: { type: 'project' }, search: 'calmer', source });
     expect(state('date-range').date).toBeDefined();

@@ -1,6 +1,43 @@
 # URL shapes
 
-Sources: [browser routes](../webapp/src/route.ts) · [CLI targets](../cli/src/commands/show-target.ts) · [HTTP paths](../cli/src/web/server.ts) · [default origin](configuration.md#environment-and-platform).
+Sources: [resource URLs](../cli/src/core/resource-url.ts) · [browser routes](../webapp/src/route.ts) · [CLI targets](../cli/src/commands/show-target.ts) · [HTTP paths](../cli/src/web/server.ts) · [default origin](configuration.md#environment-and-platform).
+
+## Resource URLs
+
+| Form | Instance |
+| --- | --- |
+| `aside:/…` | Source document's instance. CLI and API callers supply selection context. |
+| `aside://<instance-id>/…` | Registered instance named by its durable manifest ID. Resolve ambiguous IDs explicitly. |
+| HTTP(S) link | Deployment and browser address; preserves the current view. |
+
+| Path | Resource |
+| --- | --- |
+| `/` | Instance |
+| `/entry/<created>` | Entry |
+| `/project/<id>` | Project |
+| `/action/<id>` | Action, including templates and saved occurrences |
+| `/action/<template-id>/occurrence/<original>` | Exact recurrence slot, resolving a saved occurrence first |
+| `/artifact/<id>` | Artifact's primary content |
+| `/artifact/<id>/<filename>` | Exact attachment |
+| `/<record-path>/region/<id>` | Named Markdown region of an entry, project, action (including an occurrence), or artifact |
+| `/asset/<path>` | Supporting file by instance-root-relative path |
+| `/automation/<name>` | Instance-owned declaration |
+| `/project/<id>/automation/<name>` | Project-owned declaration |
+| `/action/<id>/delegation` | Action-owned declaration |
+| `/action/<template-id>/occurrence/<original>/delegation` | Delegation for an exact recurrence slot |
+| `/automation-run/<id>` | Retained execution |
+
+| Item | Behavior |
+| --- | --- |
+| Markdown | Use a bare URL or `[Label](aside:/…)`. Code remains literal. |
+| [Mutation-local links](graphql.md#writes) | `aside:/ref/<name>` with optional `/region/<id>` or artifact `/<filename>`. Resolved to source-relative URLs before saving. |
+| Attachments | Encode the exact filename as one path segment. `design (final).png` → `aside:/artifact/<id>/design%20%28final%29.png`. |
+| Occurrence `original` | Date, floating wall time, or normalized UTC instant from [occurrence metadata](frontmatter.md#recurrence). |
+| Automation names | Exact within each owner. Opening views or inspecting runs does not dispatch work. |
+| Sections | Append `#heading-slug` for a heading in the target Markdown. |
+| Regions | `[Status](aside:/project/release/region/status)` opens the source at the declaration. |
+| Live embeds | `![Status](aside:/project/release/region/status)` in its own paragraph. Inline, nested, and other-instance uses link to the source. |
+| Typed API fields | Use bare IDs. |
 
 ## Instance addresses
 
@@ -33,6 +70,9 @@ Paths below are relative to `/<address>/`, except the chooser `/`.
 | `entry/<entry-id>` | Single-entry route |
 | `artifact/<id>[/<filename>]` | Artifact or exact attachment reader |
 | `asset/<path>` | Instance-root-relative supporting file |
+| `automation/<name>` / `project/<id>/automation/<name>` | Automation declaration reader |
+| `action/<id>/delegation` / `automation-run/<id>` | Delegation or retained run reader |
+| `action/<template-id>/occurrence/<original>[/delegation]` | Exact occurrence or its delegation reader |
 | `project/<id>/artifact/<artifact-id>[/<filename>]` | Content page retaining project-flow return context; actions use the same shape |
 | `project/<id>/asset/<path>` | Supporting file with project-flow return context; actions use the same shape |
 | `date/<start>[/<end>]` | Calendar target, optionally under a project/action prefix |
@@ -45,9 +85,9 @@ Paths below are relative to `/<address>/`, except the chooser `/`.
 
 | Query parameter | Value |
 | --- | --- |
-| `source` | Exact indexed artifact attachment handle containing an entry query definition |
+| `source` | Exact indexed artifact attachment URL containing an entry query definition |
 | `search` | One trimmed case-insensitive literal entry phrase |
-| `range` | Full `#date/<start>/<end>` interval |
+| `range` | Full `aside:/date/<start>/<end>` interval |
 | `order` | `CREATED_ASC` or `CREATED_DESC` override |
 
 | Item | Behavior |
@@ -58,78 +98,61 @@ Paths below are relative to `/<address>/`, except the chooser `/`.
 | Back/Forward | Also restore reading anchors from history state. |
 | IDs / filenames | One UTF-8 percent-encoded segment; timestamps retain `:`. |
 | Asset paths | Encode each segment; preserve `/` separators. |
-| Parameters | Normal query encoding, including handle `#`. |
+| Markdown sections | Append `#heading-slug` after the route and query, e.g. `asset/assets/guide.md#setup`. Duplicate headings use `-1`, `-2`, … |
+| Region focus | The browser opens the owning record at `#region/<id>`, independently of heading slugs. |
+| Parameters | Normal query encoding. |
 
 ## Aside URLs and show
 
 | Item | Behavior |
 | --- | --- |
-| Aside scheme | `aside://<address>/…`; CLI show accepts supported record targets. |
-| Project/action target | Detail reader. |
-| Entry target | Jump to entry. |
-| Artifact/attachment target | Content reader. |
-| `?source=` / `?search=` | Exact query attachment / literal phrase; once each. |
+| Project/action URL | Detail reader by default. `view=timeline` opens the focused timeline. |
+| Entry URL | Jump to entry by default. `view=detail` opens the single-entry reader. |
+| Instance URL | Timeline by default. `view=detail` opens Overview. |
+| URL query parameters | `view`, `source`, `search`, `range`, `order`. Each can occur once. |
 | Full browsing bookmark | Use browser URL; CLI acceptance is narrower. |
 | Pins | May store canonical Aside timeline targets. |
-| `ShowInput` source | Optional `source`, `search`. |
-| Entity focus | At most one `project` or `action`. |
-| Content target | At most one `entry`, `asset`, `artifact`, or `detail`. |
-| `filename` | Requires `artifact`. |
+| `ShowInput.handle` | Source-relative Aside URL in the selected instance. May be combined with `timelineSourceUrl` and `contains`. |
+| `ShowInput` timeline | Optional query attachment `timelineSourceUrl` and literal phrase `contains`. |
+| Entity focus | At most one of `projectId` and `actionId`. |
+| Content target | At most one of `entryId`, `assetPath`, `artifactId`, and `detail`. |
+| `filename` | Requires `artifactId`. |
 | `detail` | Requires matching project/action focus. |
 | Empty input | Selected instance timeline. |
-| `show` | Local CLI/stdio opens the host browser; HTTP MCP returns URL with outcome `RETURNED`. |
+| `show` | Local CLI/stdio opens the host browser. HTTP MCP returns `browserUrl` with outcome `RETURNED`. |
 | `showUrl` | Return HTTP URL for the client browser to open. |
 | HTTP URL | Localhost fallback for CLI/stdio; HTTP requests use forwarded origin or Host. |
 | CLI `show --url` | Print URL without opening a browser. |
 
-## Record handles
-
-| Shape | Target |
-| --- | --- |
-| `#entry/<created>` | Entry timestamp |
-| `#project/<id>` | Project |
-| `#action/<id>` | Saved or projected action |
-| `#artifact/<id>` | Artifact's primary content |
-| `#artifact/<id>/<filename>` | Exact attachment |
+## Date URLs
 
 | Item | Behavior |
 | --- | --- |
-| Attachment encoding | Percent-escape one filename segment; disk spelling remains literal. |
-| Example | `design (final).png` → `#artifact/<id>/design%20%28final%29.png`. |
-| Labels | Markdown link labels supported. |
-| Literal content | Code and escaped hashes remain text. |
-| Durable references | Prefer saved handles. |
-| API IDs | Omit `#type/` prefix. |
-
-## Date handles
-
-| Item | Behavior |
-| --- | --- |
-| Shape | `#date/<value>` or `#date/<start>/<end>`. |
+| Shape | `aside:/date/<value>` or `aside:/date/<start>/<end>`. |
 | Values | Complete Gregorian date, floating time, offset/UTC timestamp, bracketed IANA zone. |
 | Precision | Years 0001–9999; minute/second clocks; up to 3 fractional digits. |
 | Intervals | Ordered endpoints of the same date/floating/resolved category. |
-| Date example | `#date/2026-10-15`. |
-| Named-zone example | `#date/2026-10-15T09:30[Asia/Tokyo]`. |
-| Offset example | `#date/2026-10-15T09:30:00-07:00`. |
-| Interval example | `#date/2026-10-15/2026-10-18`. |
+| Date example | `aside:/date/2026-10-15`. |
+| Named-zone example | `aside:/date/2026-10-15T09:30%5BAsia%2FTokyo%5D`. |
+| Offset example | `aside:/date/2026-10-15T09:30:00-07:00`. |
+| Interval example | `aside:/date/2026-10-15/2026-10-18`. |
 | Zone slashes | Within brackets, part of zone name. |
 | Unsupported | `-00:00`, reduced dates, durations, repeating intervals. |
 | Zone resolution | Offsets must agree; repeated clocks use first instant; gaps without valid instant remain literal. |
 | Date/floating display | Authored fields. |
 | Resolved display | Browser timezone. |
-| Copy | Original handle, precision, offset, zone. |
+| Copy | Original URL, precision, offset, zone. |
 | Navigation context | Preserve source/focus/search; periods apply independent range. |
 | Date-only jump | Latest eligible entry on that day. |
 | Timed jump | At or before the clock. |
 | Missing history | Explicit recovery; no silent flow change. |
 | Scheduling effects | None. |
 
-## Location handles
+## Location URLs
 
 | Item | Behavior |
 | --- | --- |
-| Shape | `#location/?geo=<coordinates>&postal=<components>`. |
+| Shape | `aside:/location/?geo=<coordinates>&postal=<components>`. |
 | Required fields | `geo`, `postal`, or both; each at most once. |
 | Geo | WGS-84 latitude/longitude within ±90/±180; optional altitude. |
 | Geo qualifiers | `;crs=wgs84`; nonnegative `;u=` uncertainty in meters. |
@@ -137,15 +160,15 @@ Paths below are relative to `/<address>/`, except the chooser `/`.
 | Postal escaping | `%2F` is a slash within one component; `+` stays plus. |
 
 ```text
-#location/?geo=51.5034,-0.1276&postal=10%20Downing%20Street/London/
+aside:/location/?geo=51.5034,-0.1276&postal=10%20Downing%20Street/London/
 ```
 
 | Item | Behavior |
 | --- | --- |
 | Labels | Presentation only. |
 | Geo / postal-only | Open saved point in Apple Maps / inert inline reference. |
-| Copy / malformed values | Preserve authored handles/labels / remain literal. |
-| Action `location` | One bare handle, YAML quoted, without Markdown label. |
+| Copy / malformed values | Preserve authored URLs and labels. Malformed values remain literal. |
+| Action `location` | One bare URL, quoted in YAML. |
 | Geocoding | Explicit [GraphQL query](graphql.md#root-queries); never automatic during writes/rendering. |
 
 ## Calendar markers
@@ -174,7 +197,7 @@ Paths below are relative to `/<address>/`, except the chooser `/`.
 | Item | Behavior |
 | --- | --- |
 | Markdown syntax | `<iframe src="…" title="…" height="600"></iframe>`. |
-| Targets | HTTP(S), relative instance path, exact artifact attachment handle. |
+| Targets | HTTP(S), relative instance path, or an Aside URL resolving to an indexed attachment, including an artifact's primary attachment. |
 | Rejected targets | Invalid, credential-bearing, protocol-relative external URLs. |
 | Frame policy | `sandbox="allow-scripts"`, no referrer, lazy loading. |
 | Height | 70vh default; numeric 100–2000px; full-page HTML fills viewport. |

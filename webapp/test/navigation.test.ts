@@ -15,7 +15,7 @@ const opts = (): RenderOptions => ({
 const entry: Entry = {
   meta: { created: '2026-05-22T15:30', projects: [project, second] },
   weekFile: '2026-05-18',
-  content: `See #project/${second} and [notes](../../assets/notes.md).`,
+  content: `See aside:/project/${second} and [notes](../../assets/notes.md).`,
 };
 
 afterEach(() => document.body.replaceChildren());
@@ -40,7 +40,7 @@ describe('native navigation controls', () => {
     const options = opts();
     options.activeFilter = { type: 'project', id: project };
     const host = document.createElement('main');
-    const card = renderEntry({ ...entry, content: 'See #entry/2026-05-22T15:30. Legacy #entry/2026-05-22T15:30:22.' }, options, host);
+    const card = renderEntry({ ...entry, content: 'See aside:/entry/2026-05-22T15:30. Legacy aside:/entry/2026-05-22T15:30:22.' }, options, host);
     const link = card.querySelector<HTMLAnchorElement>('a.inline-tag-entry')!;
     expect(link.dataset.refId).toBe('2026-05-22T15:30');
     expect(card.querySelectorAll<HTMLAnchorElement>('a.inline-tag-entry')[1].getAttribute('href')).toBe(`/work/project/${project}/2026-05-22T15:30:22`);
@@ -54,17 +54,17 @@ describe('native navigation controls', () => {
 
   it('keeps incomplete, invalid, extended, escaped and code entry handles literal', () => {
     const content = [
-      '#entry/2026-05-22T15', '#entry/2026-05-22T15:3', '#entry/2026-05-22T15:300',
-      '#entry/2026-05-22T15:30:99', '#entry/2026-05-22T25:30', '#entry/2026-02-30T15:30',
-      '#entry/2026-05-22T15:30Z', '#entry/2026-05-22T15:30/extra',
-      'word#entry/2026-05-22T15:30', '\\#entry/2026-05-22T15:30',
-      '`#entry/2026-05-22T15:30`', '```\n#entry/2026-05-22T15:30\n```',
+      'aside:/entry/2026-05-22T15', 'aside:/entry/2026-05-22T15:3', 'aside:/entry/2026-05-22T15:300',
+      'aside:/entry/2026-05-22T15:30:99', 'aside:/entry/2026-05-22T25:30', 'aside:/entry/2026-02-30T15:30',
+      'aside:/entry/2026-05-22T15:30Z', 'aside:/entry/2026-05-22T15:30/extra',
+      'wordaside:/entry/2026-05-22T15:30', '\\aside:/entry/2026-05-22T15:30',
+      '`aside:/entry/2026-05-22T15:30`', '```\naside:/entry/2026-05-22T15:30\n```',
     ].join('\n\n');
     const host = document.createElement('main');
     const card = renderEntry({ ...entry, content }, opts(), host);
     expect(card.querySelectorAll('a.inline-tag-entry')).toHaveLength(0);
-    expect(card.textContent).toContain('#entry/2026-05-22T15:30:99');
-    const names = renderEntry({ ...entry, content: '#project/2026-05-22-café_项目 and #action/2026-05-22-งาน' }, opts(), host);
+    expect(card.textContent).toContain('aside:/entry/2026-05-22T15:30:99');
+    const names = renderEntry({ ...entry, content: 'aside:/project/2026-05-22-café_项目 and aside:/action/2026-05-22-งาน' }, opts(), host);
     expect(Array.from(names.querySelectorAll<HTMLElement>('a.inline-tag')).map(el => el.dataset.refId)).toEqual(['2026-05-22-café_项目', '2026-05-22-งาน']);
   });
 
@@ -72,7 +72,7 @@ describe('native navigation controls', () => {
     const options = opts();
     options.activeFilter = { type: 'project', id: project };
     const host = document.createElement('main');
-    const card = renderEntry({ ...entry, content: `[**Earlier** note](#entry/2026-05-22T15:30) [Our project](#project/${second}) [Next step](#action/2026-05-22-ship)` }, options, host);
+    const card = renderEntry({ ...entry, content: `[**Earlier** note](aside:/entry/2026-05-22T15:30) [Our project](aside:/project/${second}) [Next step](aside:/action/2026-05-22-ship)` }, options, host);
     const links = Array.from(card.querySelectorAll<HTMLAnchorElement>('a.inline-tag'));
     expect(links.map(a => referenceLabel(a))).toEqual(['Earlier note', 'Our project', 'Next step']);
     expect(links[0].querySelector('strong')?.textContent).toBe('Earlier');
@@ -89,12 +89,67 @@ describe('native navigation controls', () => {
 
   it('leaves malformed, escaped, code, unrelated fragments and external Markdown destinations alone', () => {
     const host = document.createElement('main');
-    const content = '[Short](#entry/2026-05-22T15) [Bad date](#entry/2026-02-30T15:30) [Bad name](#project/name:part) [Section](#chapter) [External](https://example.com/#entry/2026-05-22T15:30) [Escaped](\\#project/name) `[#entry/2026-05-22T15:30](#entry/2026-05-22T15:30)`\n\n```\n[x](#project/name)\n```';
+    const content = '[Short](aside:/entry/2026-05-22T15) [Bad date](aside:/entry/2026-02-30T15:30) [Bad name](aside:/project/name:part) [Section](#chapter) [External](https://example.com/#entry/2026-05-22T15:30) [Escaped](\\#project/name) `[aside:/entry/2026-05-22T15:30](aside:/entry/2026-05-22T15:30)`\n\n```\n[x](aside:/project/name)\n```';
     const card = renderEntry({ ...entry, content }, opts(), host);
     expect(card.querySelectorAll('a.inline-tag')).toHaveLength(0);
     expect(Array.from(card.querySelectorAll('a')).map(a => a.getAttribute('href'))).toContain('#chapter');
     expect(card.querySelector('a[href="#project/name"]')?.textContent).toBe('Escaped');
     expect(card.querySelector('a[target="_blank"]')?.getAttribute('href')).toBe('https://example.com/#entry/2026-05-22T15:30');
+  });
+
+  it('opens qualified resource targets and preserves local names and foreign labels', () => {
+    const options = opts();
+    options.resolveName = (type, id) => `${type}: ${id}`;
+    options.onResourceClick = vi.fn();
+    const content = `aside:/project/${project} [**Foreign**](aside://other/project/${project}?view=timeline) `
+      + 'aside://other/automation-run/0daffbd9-4298-47ca-abbe-f6edce2883ce #project/retired';
+    const card = renderEntry({ ...entry, content }, options, document.createElement('main'));
+    const links = Array.from(card.querySelectorAll<HTMLAnchorElement>('.entry-content a.inline-tag'));
+    expect(links).toHaveLength(3);
+    expect(links[0].querySelector('.tag-text')?.textContent).toBe(`project: ${project}`);
+    expect(links[1].querySelector('strong')?.textContent).toBe('Foreign');
+    expect(links[1].getAttribute('href')).toBe(`/other/project/${project}`);
+    expect(links[1].dataset.refId).toBeUndefined();
+    expect(activate(links[1])).toBe(true);
+    expect(options.onResourceClick).toHaveBeenCalledWith(expect.objectContaining({ instance: 'other', target: { kind: 'project', id: project } }));
+    expect(links[2].getAttribute('href')).toContain('/other/automation-run/');
+    expect(card.textContent).toContain('#project/retired');
+  });
+
+  it('leaves malformed Aside view filters inactive without breaking valid links in the same prose', () => {
+    const url = `aside:/project/${project}?view=timeline`;
+    const content = `[Bad source](${url}&source=unknown) ${url}&range=aside:/date/2026-10-04 `
+      + `[Bad order](${url}&order=recent) [Duplicate order](${url}&order=CREATED_ASC&order=CREATED_DESC) `
+      + `[Duplicate view](${url}&view=detail) [Duplicate search](${url}&search=a&search=b) `
+      + `[Filter](${url}&range=aside:/date/2026-10-04/2026-10-05) [Fallback](${url.replace('timeline', 'unknown')})`;
+    const card = renderEntry({ ...entry, content }, opts(), document.createElement('main'));
+    const links = Array.from(card.querySelectorAll<HTMLAnchorElement>('.entry-content a[href]'));
+    expect(links.map(link => link.querySelector('.tag-text')?.textContent)).toEqual(['Filter', 'Fallback']);
+    expect(new URL(links[0].href).searchParams.get('range')).toBe('aside:/date/2026-10-04/2026-10-05');
+    expect(links[1].getAttribute('href')).toBe(`/work/project/${project}/detail`);
+    expect(card.textContent).toContain('Bad source');
+    expect(card.textContent).toContain(`${url}&range=aside:/date/2026-10-04`);
+  });
+
+  it('routes resource links with HTML-escaped fragment delimiters', () => {
+    const artifact = '2026-10-04-guide';
+    const content = `<a href="aside:/artifact/${artifact}&#35;details">Read details</a>`;
+    const card = renderEntry({ ...entry, content }, opts(), document.createElement('main'));
+    const link = card.querySelector<HTMLAnchorElement>('.entry-content a')!;
+    expect(link.querySelector('.tag-text')?.textContent).toBe('Read details');
+    expect(link.getAttribute('href')).toBe(`/work/artifact/${artifact}#details`);
+  });
+
+  it('preserves supported timeline conditions when a URL opens an entry detail', () => {
+    const id = entry.meta.created;
+    const filters = new URLSearchParams({ view: 'detail', source: 'aside:/artifact/2026-10-04-guide/query.json',
+      range: 'aside:/date/2026-10-01/2026-10-05', order: 'CREATED_ASC' });
+    const card = renderEntry({ ...entry, content: `[Entry](aside:/entry/${id}?${filters})` }, opts(), document.createElement('main'));
+    const link = card.querySelector<HTMLAnchorElement>('.entry-content .inline-tag-entry')!;
+    const destination = new URL(link.href);
+    expect(destination.pathname).toBe(`/work/entry/${id}`);
+    filters.delete('view');
+    expect(Object.fromEntries(destination.searchParams)).toEqual(Object.fromEntries(filters));
   });
 
   it('lets configured app links use native navigation', () => {

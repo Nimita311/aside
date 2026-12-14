@@ -39,7 +39,7 @@ describe('GraphQL over existing Aside records', () => {
     vi.spyOn(Store.prototype, 'watch').mockImplementation(() => {});
     artifact = createArtifact(store, { name: 'Plan', description: 'Current plan', body: '# Plan' }, new Date(2026, 5, 1, 8)).id;
     let result = handleCapture(store, {
-      content: `Kickoff #artifact/${artifact}`, description: 'Kickoff',
+      content: `Kickoff aside:/artifact/${artifact}`, description: 'Kickoff',
       projects: [{ name: 'Open', description: 'Open project' }],
       actions: [{ name: 'Review', description: 'Review the plan', deadline: '2026-06-05T17:00' }],
     }, new Date(2026, 5, 1, 10));
@@ -78,9 +78,14 @@ describe('GraphQL over existing Aside records', () => {
     store.close(); vi.restoreAllMocks(); rmSync(dir, { recursive: true, force: true });
   });
 
-  it('filters related project directions before pagination and counts', async () => {
+  // Closed → Open ↔ Quiet
+  function linkProjects() {
     handleUpdateProject(store, {id: quiet, related_projects: [{project: open, description: 'Reciprocal'}]});
     handleUpdateProject(store, {id: closed, related_projects: [{project: open, description: 'Incoming'}]});
+  }
+
+  it('filters related project directions before pagination and counts', async () => {
+    linkProjects();
     const result = data(await query(`{ project(id: "${open}") {
       reciprocal: relatedProjects(direction: [BIDIRECTIONAL], limit: 1) { totalCount count nodes { direction project { id } } }
       incoming: relatedProjects(direction: [INCOMING, BIDIRECTIONAL], offset: 1, limit: 1) { totalCount count nodes { project { id } } }
@@ -96,19 +101,65 @@ describe('GraphQL over existing Aside records', () => {
     expect(result.narrowed.totalCount).toBe(0);
   });
 
+  it('treats repeated directions as one selection on pages and in typed predicates', async () => {
+    linkProjects();
+    const result = data(await query(`query($id: ID!, $filter: RelatedProjectFilter!, $directions: [ProjectRelationDirection!]) {
+      projects(where: {relatedProjects: $filter}) { nodes { id } }
+      project(id: $id) { relatedProjects(direction: $directions) { totalCount nodes { project { id } } } }
+    }`, {id: open, filter: {direction: ['INCOMING', 'INCOMING']}, directions: ['INCOMING', 'INCOMING']}));
+    expect(ids(result.projects)).toEqual([open]);
+    expect(result.project.relatedProjects).toEqual({totalCount: 1, nodes: [{project: {id: closed}}]});
+  });
+
+  it('matches reciprocal links in both project ID shortcuts and tests absence separately by direction', async () => {
+    linkProjects();
+    const result = data(await query(`query($id: ID!) {
+      incoming: projects(where: {incomingProjectIds: [$id]}) { nodes { id } }
+      outgoing: projects(where: {outgoingProjectIds: [$id]}) { nodes { id } }
+      both: projects(where: {incomingProjectIds: [$id], outgoingProjectIds: [$id]}) { nodes { id } }
+      noIncoming: projects(where: {incomingProjectIds: []}) { nodes { id } }
+      noOutgoing: projects(where: {outgoingProjectIds: []}) { totalCount }
+    }`, {id: open}));
+    expect(ids(result.incoming)).toEqual([quiet]);
+    expect(ids(result.outgoing)).toEqual([closed, quiet]);
+    expect(ids(result.both)).toEqual([quiet]);
+    expect(ids(result.noIncoming)).toEqual([closed]);
+    expect(result.noOutgoing.totalCount).toBe(0);
+  });
+
+  it('restricts some and none to the exact project link directions, including when used alone', async () => {
+    linkProjects();
+    const result = data(await query(`{
+      incoming: projects(where: {relatedProjects: {direction: [INCOMING], some: {status: CLOSED}, none: {status: OPEN}}}) { nodes { id } }
+      outgoing: projects(where: {relatedProjects: {direction: [OUTGOING]}}) { nodes { id } }
+      reciprocal: projects(where: {relatedProjects: {direction: [BIDIRECTIONAL]}}) { nodes { id } }
+      either: projects(where: {relatedProjects: {direction: [OUTGOING, BIDIRECTIONAL], some: {status: OPEN}}}) { nodes { id } }
+      empty: projects(where: {relatedProjects: {direction: []}}) { totalCount }
+      vacuous: projects(where: {relatedProjects: {direction: [], none: {}}}) { totalCount }
+      any: projects(where: {relatedProjects: {direction: null, some: {}}}) { totalCount }
+    }`));
+    expect(ids(result.incoming)).toEqual([open]);
+    expect(ids(result.outgoing)).toEqual([closed]);
+    expect(ids(result.reciprocal)).toEqual([quiet, open]);
+    expect(ids(result.either)).toEqual([closed, quiet, open]);
+    expect(result.empty.totalCount).toBe(0);
+    expect(result.vacuous.totalCount).toBe(3);
+    expect(result.any.totalCount).toBe(3);
+  });
+
   it('fetches a project and selected connected context in one request', async () => {
     const result = await query(`query CatchUp($id: ID!) {
       project(id: $id) {
         id name body
         actions(where: {status: [BACKLOG, SCHEDULED]}) { nodes { id deadline } }
-        entries(orderBy: CREATED_DESC, limit: 1) { totalCount nodes { content created } offset count }
+        entries(orderBy: CREATED_DESC, limit: 1) { totalCount nodes { entry { content created } } offset count }
         artifacts { nodes { id description } }
         relatedProjects { nodes { direction outgoingDescription incomingDescription project { id } } }
       }
     }`, { id: open });
     const project = data(result).project;
     expect(ids(project.actions)).toEqual([overdue]);
-    expect(project.entries.nodes).toEqual([{ content: 'Recent progress', created: '2026-06-10T10:00' }]);
+    expect(project.entries.nodes).toEqual([{ entry: { content: 'Recent progress', created: '2026-06-10T10:00' } }]);
     expect(project.entries.totalCount).toBe(3);
     expect(project.entries).toMatchObject({offset: 0, count: 1});
     expect(ids(project.artifacts)).toEqual([artifact]);
@@ -150,17 +201,17 @@ describe('GraphQL over existing Aside records', () => {
     expect(ids(result.direct)).toEqual([artifact]);
     expect(ids(result.indirect)).toEqual([artifact]);
     expect(ids(result.direct.nodes[0].actions)).toEqual([overdue]);
-    expect(result.direct.nodes[0].backlinks.nodes).toContainEqual({handle: '#entry/2026-06-01T10:00'});
+    expect(result.direct.nodes[0].backlinks.nodes).toContainEqual({handle: 'aside:/entry/2026-06-01T10:00'});
   });
 
   it('finds open projects with unfinished actions and no recent entries', async () => {
     const result = data(await query(`query($since: Date!) {
       projects(where: {status: OPEN, actions: {some: {status: [BACKLOG, SCHEDULED]}}, entries: {none: {createdFrom: $since}}}) {
-        nodes { id entries(limit: 1) { nodes { created } } }
+        nodes { id entries(limit: 1) { nodes { entry { created } } } }
       }
     }`, { since: '2026-06-09' }));
     expect(ids(result.projects)).toEqual([quiet]);
-    expect(result.projects.nodes[0].entries.nodes[0].created).toBe('2026-06-02T10:00');
+    expect(result.projects.nodes[0].entries.nodes[0].entry.created).toBe('2026-06-02T10:00');
   });
 
   it('supports Boolean composition, safe regex search, ascending order, and offset pagination', async () => {
@@ -241,7 +292,7 @@ describe('GraphQL over existing Aside records', () => {
       document: `{
         project(id: "${open}") {
           actions(where: {or: [{search: "Review"}]}) { nodes { id } }
-          entries(where: {actions: {some: {search: "Finished"}}}) { nodes { id } }
+          entries(where: {actions: {some: {search: "Finished"}}}) { nodes { entry { id } } }
         }
         quiet: project(id: "${quiet}") { actions(where: {search: "Review"}) { nodes { id } } }
         exact: actions(where: {ids: ["${overdue}"], and: [{search: "Review"}], projects: {some: {search: "Open"}}}) { nodes { id } }
@@ -249,7 +300,7 @@ describe('GraphQL over existing Aside records', () => {
     }, { matcher: { match } });
     const resultData = data(result);
     expect(ids(resultData.project.actions)).toEqual([overdue]);
-    expect(ids(resultData.project.entries)).toEqual(['2026-06-04T10:00']);
+    expect(resultData.project.entries.nodes).toEqual([{entry: {id: '2026-06-04T10:00'}}]);
     expect(ids(resultData.quiet.actions)).toEqual([]);
     expect(ids(resultData.exact)).toEqual([overdue]);
   });
@@ -317,6 +368,7 @@ describe('GraphQL over existing Aside records', () => {
     const before = readFileSync(store.getActionFile(overdue)!, 'utf8');
     const result = await query(document);
     expect(JSON.stringify(result.errors)).toMatch(pattern);
+    expect(result.extensions?.complete).toBe(false);
     expect(readFileSync(store.getActionFile(overdue)!, 'utf8')).toBe(before);
   });
 
@@ -436,6 +488,15 @@ describe('GraphQL over existing Aside records', () => {
     expect(data(await query('{ entries(where: {ids: ["2026-01-01T00:00"]}) { nodes { id } } }')).entries.nodes).toEqual([{ id: '2026-01-01T00:00' }]);
   });
 
+  it('filters entry tags without spending a third pass on recurring action candidates', async () => {
+    vi.spyOn(store, 'getEntries').mockReturnValue(Array.from({length: 35_000}, (_, i) => ({
+      meta: {created: formatUtcTimestamp(new Date(Date.UTC(2026, 0, 1, 0, i))), actions: i === 0 ? [overdue] : []},
+      content: '', weekFile: '2026-01-05',
+    })));
+    const result = await query('{ entries(where: {actions: {relationship: TAGGED}}) { totalCount } }');
+    expect(data(result).entries.totalCount).toBe(1);
+  });
+
   it('short-circuits pure relationship predicates instead of spending work budget on an eager scope', async () => {
     const original = store.getEntries();
     const expected = original.filter(e => (e.meta.projects ?? []).some(id => store.getProject(id)?.frontMatter.ended == null)).length;
@@ -485,7 +546,7 @@ describe('GraphQL over existing Aside records', () => {
   it('runs existing writes, distinguishes omission from null, and refreshes relationship results', async () => {
     const created = data(await tool(`mutation {
       capture(input: {content: "New context", description: "Context", projects: [{existingId: "${open}"}], actions: [{create: {name: "GraphQL task", description: "New work", scheduled: "2026-06-12T10:00"}}]}) {
-        error entry { id projects { nodes { id } } } createdActions { id scheduled projects { nodes { id } } }
+        error entry { id projects { nodes { project { id } } } } createdActions { id scheduled projects { nodes { id } } }
       }
     }`)).capture;
     const actionId = created.createdActions[0].id;
@@ -521,8 +582,9 @@ describe('GraphQL over existing Aside records', () => {
     expect(result.data.first.action.status).toBe('DONE');
     expect(result.data.second).toBeNull();
     expect(result.errors).toBeDefined();
+    expect(result.extensions.complete).toBe(false);
     expect(result.extensions.mutations).toHaveLength(1);
-    expect(result.extensions.mutations[0].operation).toBe('updateAction');
+    expect(result.extensions.mutations[0]).toMatchObject({operation: 'updateAction', responseKey: 'first'});
     const reloaded = new Store(dir);
     expect(reloaded.getAction(overdue)!.frontMatter.resolution).toBe('done');
     reloaded.close();
@@ -542,6 +604,7 @@ describe('GraphQL over existing Aside records', () => {
     expect(result.extensions.mutations.map((outcome: any) => outcome.operation)).toEqual([
       'updateInstance', 'updateProject', 'updateAction', 'updateEntry', 'updateArtifact', 'createArtifact', 'capture',
     ]);
+    expect(result.extensions.mutations.map((outcome: any) => outcome.responseKey)).toEqual(Object.keys(result.data));
     expect(result.extensions.mutations.every((outcome: any) => outcome.error === null && outcome.changes.length > 0)).toBe(true);
   });
 
@@ -551,6 +614,7 @@ describe('GraphQL over existing Aside records', () => {
       second: updateAction(id: "${finished}", input: $input) { action { id } }
     }`, { input: { status: 'INVALID' } });
     expect(result.errors).toBeDefined();
+    expect(result.extensions.complete).toBe(false);
     expect(result.extensions.mutations).toEqual([]);
     expect(store.getAction(overdue)!.frontMatter.resolution).toBeUndefined();
   });
@@ -565,6 +629,7 @@ describe('GraphQL over existing Aside records', () => {
     expect(JSON.stringify(result.errors)).toMatch(/response text limit/);
     expect(result.data).toBeUndefined();
     expect(result.extensions.mutations).toHaveLength(1);
+    expect(result.extensions.mutations[0]).toMatchObject({operation: 'updateAction', responseKey: 'first'});
     const reloaded = new Store(dir);
     expect(reloaded.getAction(overdue)!.body).toHaveLength(8 * 1024 * 1024 + 1);
     expect(reloaded.getAction(finished)!.frontMatter.resolution).toBe('done');
@@ -580,6 +645,25 @@ describe('GraphQL over existing Aside records', () => {
     expect(badSchedule.extensions.mutations).toEqual([]);
   });
 
+  it('accepts the canonical write names through GraphQL without changing the record shapes', async () => {
+    const path = join(dir, 'draft.txt');
+    writeFileSync(path, 'File body');
+    const created = data(await tool(`mutation {
+      capture(input: {body: "Initial body", description: "Entry"}) { entry { id content } }
+      updateProject(id: "${quiet}", input: {endedAt: "2026-06-15T10:00"}) { project { status } }
+    }`));
+    expect(created.capture.entry.content).toBe('Initial body');
+    expect(created.updateProject.project.status).toBe('CLOSED');
+    const updated = data(await tool(`mutation($path: String!, $entry: ID!) {
+      updateEntry(id: $entry, input: {bodyFile: $path}) { entry { content } }
+      updateProject(id: "${quiet}", input: {endedAt: null}) { project { status } }
+      updateArtifact(id: "${artifact}", input: {upsertAttachments: [{source: $path}]}) { artifact { attachments { filename } } }
+    }`, {path, entry: created.capture.entry.id}));
+    expect(updated.updateEntry.entry.content).toBe('File body');
+    expect(updated.updateProject.project.status).toBe('OPEN');
+    expect(updated.updateArtifact.artifact.attachments).toEqual([{filename: 'draft.txt'}]);
+  });
+
   it('updates project lifecycle and entry links with the same persistence rules', async () => {
     const project = data(await tool(`mutation {
       updateProject(id: "${quiet}", input: {ended: "2026-06-15T10:00"}) { project { id status } }
@@ -588,18 +672,18 @@ describe('GraphQL over existing Aside records', () => {
     const entryId = '2026-06-05T10:00';
     const result = data(await tool(`mutation {
       updateEntry(id: "${entryId}", input: {projects: {set: [{existingId: "${open}"}, {create: {name: "Linked project", description: "New project"}}]}}) {
-        entry { projects { nodes { id } } actions { nodes { id projects { nodes { id } } } } }
+        entry { projects(relationship: TAGGED) { nodes { project { id } } } actions(relationship: TAGGED) { nodes { action { id projects { nodes { id } } } } } }
         createdProjects { id }
       }
     }`)).updateEntry;
-    expect(ids(result.entry.projects).sort()).toEqual([open, result.createdProjects[0].id].sort());
-    expect(result.entry.actions.nodes[0].id).toBe(orphan);
-    expect(ids(result.entry.actions.nodes[0].projects)).toEqual(expect.arrayContaining([open, result.createdProjects[0].id]));
+    expect(result.entry.projects.nodes.map((row: any) => row.project.id).sort()).toEqual([open, result.createdProjects[0].id].sort());
+    expect(result.entry.actions.nodes[0].action.id).toBe(orphan);
+    expect(ids(result.entry.actions.nodes[0].action.projects)).toEqual(expect.arrayContaining([open, result.createdProjects[0].id]));
     const cleared = data(await tool(`mutation {
-      updateEntry(id: "${entryId}", input: {projects: {set: []}}) { entry { projects { nodes { id } } } }
+      updateEntry(id: "${entryId}", input: {projects: {set: []}}) { entry { projects(relationship: TAGGED) { nodes { project { id } } } } }
       updateProject(id: "${quiet}", input: {ended: null}) { project { status } }
     }`));
-    expect(ids(cleared.updateEntry.entry.projects)).toEqual([]);
+    expect(cleared.updateEntry.entry.projects.nodes).toEqual([]);
     expect(cleared.updateProject.project.status).toBe('OPEN');
   });
 
@@ -641,6 +725,11 @@ describe('GraphQL over existing Aside records', () => {
       content { __typename ... on MarkdownContent { text } ... on Attachment { filename } }
       attachments { filename }
     }`));
+    const current = data(await query(`{ artifact(id: "${single}") {
+      body primaryContent { __typename ... on Attachment { filename } }
+    } }`)).artifact;
+    expect(current.body.trim()).toBe('');
+    expect(current.primaryContent).toEqual(result.single.content);
     expect(result.empty).toEqual({content: null, attachments: []});
     expect(result.collection).toEqual({content: null, attachments: [{filename: 'first.txt'}, {filename: 'second.txt'}]});
     expect(result.single).toEqual({content: {__typename: 'Attachment', filename: 'first.txt'}, attachments: [{filename: 'first.txt'}]});
@@ -653,7 +742,7 @@ describe('GraphQL over existing Aside records', () => {
     rmSync(artifactAttachmentPath(dir, id, 'missing.txt'));
     const published = store.getAttachmentFiles.bind(store);
     vi.spyOn(store, 'getAttachmentFiles').mockImplementation(artifactId => artifactId === id
-      ? [{filename: 'missing.txt', handle: `#artifact/${id}/missing.txt`, error: 'indexed attachment is missing'}]
+      ? [{filename: 'missing.txt', handle: `aside:/artifact/${id}/missing.txt`, error: 'indexed attachment is missing'}]
       : published(artifactId));
     const result = data(await query(`{ artifact(id: "${id}") {
       content { __typename ... on Attachment { filename filePath error } }

@@ -21,6 +21,8 @@ export interface ManagedBacklinkObservation {
 export interface BacklinkRequestOptions {
   signal: AbortSignal;
   check: () => void;
+  /** Durable authority proven to resolve to the selected exact checkout. */
+  localAuthority?: string | null;
 }
 
 export interface BacklinkPagination {

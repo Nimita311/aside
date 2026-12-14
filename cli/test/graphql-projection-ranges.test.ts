@@ -236,13 +236,13 @@ describe('GraphQL action projection ranges', () => {
       action(id: "${id}") { id handle scheduled occurrence { original projected } }
     }`;
     const projected = await query(document);
-    expect(projected.data.exact.nodes).toEqual([{id, handle: `#action/${id}`, scheduled: original,
+    expect(projected.data.exact.nodes).toEqual([{id, handle: `aside:/action/${monthly}/occurrence/${original}`, scheduled: original,
       occurrence: {original, projected: true}}]);
     expect(projected.data.action).toEqual(projected.data.exact.nodes[0]);
     expect(projected.extensions.defaultProjectionRanges).toEqual([]);
     const materialized = handleUpdateOccurrence(store, {template: monthly, original, scheduled: '2041-12-31'}).id;
     const persisted = await query(document);
-    expect(persisted.data.exact.nodes).toEqual([{id: materialized, handle: `#action/${materialized}`, scheduled: '2041-12-31',
+    expect(persisted.data.exact.nodes).toEqual([{id: materialized, handle: `aside:/action/${materialized}`, scheduled: '2041-12-31',
       occurrence: {original, projected: false}}]);
     expect(persisted.data.action).toEqual(persisted.data.exact.nodes[0]);
     expect(persisted.extensions.defaultProjectionRanges).toEqual([]);
@@ -407,9 +407,9 @@ describe('GraphQL action projection ranges', () => {
       entry: __type(name: "Entry") { fields { name type { kind ofType { name } } } }
       artifact: __type(name: "Artifact") { fields { name type { kind ofType { name } } } }
     }`);
-    for (const kind of ['action', 'link']) expect(result.data[kind].fields.find((field: any) => field.name === 'created').type)
+    for (const kind of ['action', 'link']) expect(result.data[kind].fields.find((field: any) => field.name === 'createdAt').type)
       .toEqual({kind: 'SCALAR', name: 'String'});
-    for (const kind of ['project', 'entry', 'artifact']) expect(result.data[kind].fields.find((field: any) => field.name === 'created').type)
+    for (const kind of ['project', 'entry', 'artifact']) expect(result.data[kind].fields.find((field: any) => field.name === 'createdAt').type)
       .toEqual({kind: 'NON_NULL', ofType: {name: 'String'}});
     expect(result.extensions.defaultProjectionRanges).toEqual([]);
   });

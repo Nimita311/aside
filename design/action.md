@@ -35,17 +35,16 @@ created: 2026-05-02T14:30
 scheduled: 2026-05-15T10:00
 duration: PT1H
 calendar: Work
-location: "#location/?geo=51.5034,-0.1276&postal=10%20Downing%20Street/London/"
 deadline: 2026-05-20T17:00
 ---
 
 Migrate the production database to the new schema. Coordinate with
-the infra team on downtime window. See #entry/2026-05-02T14:30 for
+the infra team on downtime window. See aside:/entry/2026-05-02T14:30 for
 original discussion.
 ```
 
 Front matter fields:
-- `delegation`: optional agent configuration, using `run.model`, a direct artifact handle in `run.prompt`, and optional `timeout`. See [Delegation](planning.md#delegation) for scheduling, execution, completion, and GraphQL authoring.
+- `delegation`: optional agent configuration, using `run.model`, the ID of a same-instance prompt artifact in `run.prompt`, and optional `timeout`. See [Delegation](planning.md#delegation) for scheduling, execution, completion, and GraphQL authoring.
 - `name`: human-readable display name for the action
 - `created`: ISO 8601 with minute precision (`YYYY-MM-DDTHH:MM`) — when the action was created
 - `scheduled`: ISO 8601 with minute precision, or date-only for all-day work — the calendar time the work is planned for. When the action is marked done or cancelled, it can be considered the done time. Omit for backlog; optional even once resolved.
@@ -53,13 +52,13 @@ Front matter fields:
 - `resolution`: `done` or `cancelled` — how the action was resolved. Omit while active.
 - `calendar`: nonblank readable name of the calendar to sync the event to. Omit on creation to leave the action unsynced; use `null` on update to clear routing and remove its event.
 - `calendar_account`: optional readable account name qualifying `calendar`; omit for uniquely named calendars. See [calendar selection](../reference/frontmatter.md#actions).
-- `location`: optional primary [location handle](../reference/urls.md#location-handles), independent of body mentions. Use one bare handle and quote it in YAML; omit on creation or use `null` on update to clear. It synchronizes to Calendar in one direction only.
+- `location`: optional primary location value, independent of body mentions. It syncs from Aside to Calendar. Omit on creation or use `null` on update to clear.
 - `duration`: positive fixed ISO duration in whole minutes (e.g. `PT1H`, `P1D` = 24 elapsed hours even across clock changes) — the timed event's length. Omit for the default.
 - `timezone`: IANA time zone (e.g. `Asia/Tokyo`) for `scheduled`. Omit for a floating time.
 
 Scheduling dates must be real Gregorian dates and times, and time zones must be recognized IANA names. Durations support days, hours, minutes, and seconds totaling positive whole minutes; years, months, weeks, and fractional/sub-minute results are unsupported. Invalid scheduling fields reject the entire capture/update before any write; direct edits are reported by `aside instance validate` and block calendar mutations.
 
-The Markdown body appears in the calendar event's notes and contains references useful when performing the action. Inline mentions can be used for cross-references (e.g., `#project/2026-04-15-infra`, `#entry/2026-05-02T14:30`).
+The Markdown body appears in the calendar event's notes and can include [Aside URLs](interfaces.md#resource-references) for cross-references.
 
 ### Index
 

@@ -8,11 +8,19 @@ import { isCalendarDate, scheduleInstant, wallTimeAt } from '../core/scheduling.
 import { buildProjectRelations, type ProjectRelationNode } from './references.js';
 import { GraphQLBudgetError } from './execution-budget.js';
 import { rangeBoundary } from '../core/timestamp-range.js';
-import { entryReferences } from '../core/record-reference.js';
+import { entityKey, entryMentions } from '../core/record-reference.js';
+import { parseRegions, type MarkdownRegion } from '../core/regions.js';
+import { formatResourceUrl } from '../core/resource-url.js';
 import type { Action, ParseIssue, EntryMeta, ProjectFrontMatter, ActionFrontMatter, ArtifactFrontMatter, RelatedProject } from '../core/types.js';
 import type {AttachmentFile} from '../core/attachment-metadata.js';
 
 export type Kind = 'entry' | 'project' | 'action' | 'artifact';
+type EntryRelationshipKind = 'TAGGED' | 'MENTIONED';
+type EntryField = 'projects' | 'actions';
+type RelationSelector = {
+  relationship?: EntryRelationshipKind;
+  directions?: ReadonlySet<ProjectRelationNode['direction']>;
+};
 export interface RecordNode {
   kind: Kind;
   id: string;
@@ -38,6 +46,20 @@ const relationKinds: Record<Kind, Partial<Record<string, Kind>>> = {
   artifact: { projects: 'project', actions: 'action', entries: 'entry' },
 };
 const relationFields = Object.fromEntries(Object.entries(relationKinds).map(([kind, fields]) => [kind, Object.entries(fields)])) as Record<Kind, [string, Kind][]>;
+
+// Compile once per predicate or page, even if the caller repeats directions.
+function relationSelector({relationship, direction}: Where): RelationSelector | undefined {
+  if (direction != null) return {directions: new Set(direction)};
+  if (relationship != null) return {relationship};
+}
+
+// ID shortcuts follow individual declarations, so reciprocal links match both.
+const associationFilters: [key: string, field: string, selector: RelationSelector][] = [
+  ['projects', 'projects', {relationship: 'TAGGED'}],
+  ['actions', 'actions', {relationship: 'TAGGED'}],
+  ['related_to', 'relatedProjects', {directions: new Set(['outgoing', 'bidirectional'])}],
+  ['related_from', 'relatedProjects', {directions: new Set(['incoming', 'bidirectional'])}],
+];
 
 // Copy mutable metadata branches before sharing a query snapshot.
 function copyMetadata<T extends EntryMeta | ProjectFrontMatter | ActionFrontMatter | ArtifactFrontMatter>(source: T): T {
@@ -141,10 +163,17 @@ function oneYearAfter(date: string): string {
   return isCalendarDate(next) ? next : `${String(year).padStart(4, '0')}-02-28`;
 }
 
-function hasActionRelations(where: Where): boolean {
-  if (where == null || typeof where !== 'object') return false;
-  if (Array.isArray(where)) return where.some(hasActionRelations);
-  return !!where.actions || Object.values(where).some(value => typeof value === 'object' && hasActionRelations(value));
+// Only project and artifact context expands recurring actions. Entry tags and
+// mentions point at individual saved records, even when the target is a template.
+function hasProjectedActionRelations(kind: Kind, where: Where): boolean {
+  if ((kind === 'project' || kind === 'artifact') && where.actions) return true;
+  const nested = (child: Where) => hasProjectedActionRelations(kind, child);
+  if (where.and?.some(nested) || where.or?.some(nested) || where.not && nested(where.not)) return true;
+  return relationFields[kind].some(([field, target]) => {
+    const filter = where[field];
+    return filter?.some && hasProjectedActionRelations(target, filter.some)
+      || filter?.none && hasProjectedActionRelations(target, filter.none);
+  });
 }
 
 // Template prefiltering uses only values shared by its projected occurrences.
@@ -200,7 +229,9 @@ class QuerySnapshot {
   readonly issues: ParseIssue[];
   readonly attachments: ReadonlyMap<string, readonly AttachmentFile[]>;
   readonly referenceRoots: readonly string[];
+  readonly localResourceAuthority: string | undefined;
   private readonly relations: ReturnType<Store['getRelations']>;
+  private readonly mentions = new Map<string, ReturnType<typeof entryMentions>>();
   private readonly entryArtifacts = new Map<string, string[]>();
   private readonly artifactEntries = new Map<string, string[]>();
   private readonly ordered = new Map<Kind, readonly RecordNode[]>();
@@ -213,6 +244,7 @@ class QuerySnapshot {
     this.issues = [...store.getIssues()];
     this.attachments = new Map([...store.getArtifacts().keys()].map(id => [id, store.getAttachmentFiles(id).map(file => ({...file}))]));
     this.referenceRoots = [...store.getReferenceRoots()];
+    this.localResourceAuthority = store.getLocalResourceAuthority();
     this.relations = store.getRelations();
     this.records = { entry: new Map(), project: new Map(), action: new Map(), artifact: new Map() };
     const indexes = {
@@ -242,6 +274,7 @@ class QuerySnapshot {
       this.ordered = new Map([...previous.ordered].map(([kind, nodes]) => [kind, refresh(nodes)]));
       this.matches = new Map([...previous.matches].map(([key, nodes]) => [key, refresh(nodes)]));
       this.matchedNodes = previous.matchedNodes;
+      this.mentions = previous.mentions;
       this.entryArtifacts = previous.entryArtifacts;
       this.artifactEntries = previous.artifactEntries;
       this.issues.push(...previous.issues.filter(issue => issue.code === 'graphql_missing_relationship_target'));
@@ -259,15 +292,20 @@ class QuerySnapshot {
         const filePath = kind === 'entry' ? store.getEntryFile(id) : kind === 'project' ? store.getProjectFile(id)
           : kind === 'action' ? store.getActionFile(id) : store.getArtifactFile(id);
         this.records[kind].set(id, { kind, id, record, description: descriptions.get(id) ?? null,
-          handle: `#${kind}/${id}`, filePath: filePath ? resolve(filePath) : null, projected: false });
+          handle: formatResourceUrl({target: {kind, id}}), filePath: filePath ? resolve(filePath) : null, projected: false });
       }
     }
     // Attachment reconciliation failures can change metadata without replacing
     // the graph. Recopy metadata, but reuse derived maps and missing targets.
     if (previous && previous.relations === this.relations) {
+      this.mentions = previous.mentions;
       this.entryArtifacts = previous.entryArtifacts;
       this.artifactEntries = previous.artifactEntries;
     } else {
+      for (const entry of this.records.entry.values()) {
+        const mentions = entryMentions(entry.record.content, this.localResourceAuthority);
+        if (mentions.projects.size || mentions.actions.size) this.mentions.set(entry.id, mentions);
+      }
       for (const [source, artifacts] of this.relations.artifactsByEntity) {
         if (!source.startsWith('#entry/')) continue;
         const id = source.slice(7);
@@ -296,25 +334,45 @@ class QuerySnapshot {
     }
   }
 
-  relationIds(node: RecordNode, field: string): string[] {
+  entryRelationships(entry: RecordNode, field: EntryField, id: string): EntryRelationshipKind[] {
+    const kinds: EntryRelationshipKind[] = [];
+    if (entry.record.meta[field]?.includes(id)) kinds.push('TAGGED');
+    if (this.mentions.get(entry.id)?.[field].has(id)) kinds.push('MENTIONED');
+    return kinds;
+  }
+
+  relationIds(node: RecordNode, field: string, selector?: RelationSelector): string[] {
     const r = this.relations;
+    const relationship = selector?.relationship;
     const projectedTemplate = node.kind === 'action' && node.projected
       ? (node.record as Action).frontMatter.occurrence?.template : undefined;
     if (node.kind === 'entry') {
       if (field === 'artifacts') return this.entryArtifacts.get(node.id) ?? [];
-      return node.record.meta[field] ?? [];
+      const tagged: string[] = node.record.meta[field] ?? [];
+      if (relationship === 'TAGGED') return tagged;
+      const mentioned = this.mentions.get(node.id)?.[field as EntryField];
+      if (relationship === 'MENTIONED') return [...mentioned ?? []];
+      return mentioned?.size ? [...new Set([...tagged, ...mentioned])] : tagged;
     }
     if (field === 'entries') {
-      return node.kind === 'artifact'
-        ? this.artifactEntries.get(node.id) ?? []
-        : r.entriesByEntity.get(node.handle) ?? [];
+      if (node.kind === 'artifact') return this.artifactEntries.get(node.id) ?? [];
+      const entries = r.entriesByEntity.get(entityKey(node.kind, node.id)) ?? [];
+      if (!relationship) return entries;
+      const entryField = node.kind === 'project' ? 'projects' : 'actions';
+      return entries.filter(id => {
+        const entry = this.records.entry.get(id);
+        return entry && this.entryRelationships(entry, entryField, node.id).includes(relationship);
+      });
     }
     // Projections inherit the template's body and contextual artifact links,
     // without becoming persistent sources in the relationship graph.
-    if (field === 'artifacts') return r.artifactsByEntity.get(projectedTemplate ? `#action/${projectedTemplate}` : node.handle) ?? [];
+    if (field === 'artifacts') return r.artifactsByEntity.get(entityKey(node.kind, projectedTemplate ?? node.id)) ?? [];
     if (node.kind === 'project') {
       if (field === 'actions') return r.actionsByProject.get(node.id) ?? [];
-      if (field === 'relatedProjects') return this.relatedProjectRelations(node).map(link => link.project.id);
+      if (field === 'relatedProjects') {
+        const links = this.relatedProjectRelations(node), directions = selector?.directions;
+        return (directions ? links.filter(link => directions.has(link.direction)) : links).map(link => link.project.id);
+      }
     }
     if (node.kind === 'action' && field === 'projects') return r.projectsByAction.get(projectedTemplate ?? node.id) ?? [];
     if (node.kind === 'artifact') {
@@ -397,8 +455,10 @@ export class QueryView {
   readonly issues: ParseIssue[];
   readonly attachments: ReadonlyMap<string, readonly AttachmentFile[]>;
   readonly referenceRoots: readonly string[];
+  readonly localResourceAuthority: string | undefined;
   private readonly snapshot: QuerySnapshot;
   private readonly predicates = new Map<string, Promise<Predicate>>();
+  private readonly regionIndexes = new WeakMap<RecordNode, Map<string, MarkdownRegion>>();
   private work = 0;
   private savedActions?: Map<string, Action>;
   private occurrenceActions?: Map<string, RecordNode>;
@@ -412,6 +472,7 @@ export class QueryView {
   constructor(
     store: Store, private matcher: SearchMatcher = defaultSearchMatcher(), private signal?: AbortSignal,
     private onBudgetExceeded: (message: string) => never = message => { throw new GraphQLBudgetError(message); },
+    private registerNode?: (node: RecordNode) => void,
   ) {
     const revision = store.getRevision();
     const minute = Math.floor(Date.now() / 60_000);
@@ -424,9 +485,11 @@ export class QueryView {
     this.snapshot = cached.snapshot;
     this.actionRecords = new Map(this.snapshot.records.action);
     this.records = {...this.snapshot.records, action: this.actionRecords};
+    if (registerNode) for (const collection of Object.values(this.records)) for (const node of collection.values()) registerNode(node);
     this.issues = [...this.snapshot.issues];
     this.attachments = this.snapshot.attachments;
     this.referenceRoots = this.snapshot.referenceRoots;
+    this.localResourceAuthority = this.snapshot.localResourceAuthority;
   }
 
   action(id: string): RecordNode | undefined {
@@ -447,10 +510,8 @@ export class QueryView {
     if (saved) return saved;
     if (this.exactProjections.has(id)) return this.exactProjections.get(id);
     const action = resolveProjection(this.savedActions, id);
-    const projection: RecordNode | undefined = action ? {kind: 'action', id, record: action, projected: true, filePath: null,
-      description: this.records.action.get(action.frontMatter.occurrence!.template)?.description ?? null, handle: `#action/${id}`} : undefined;
+    const projection = action ? this.projectionNode(id, action) : undefined;
     this.exactProjections.set(id, projection);
-    if (projection) this.actionRecords.set(id, projection);
     return projection;
   }
 
@@ -459,12 +520,32 @@ export class QueryView {
     if (++this.work > 100_000) this.onBudgetExceeded('GraphQL query work limit exceeded. Narrow action projection dates with scheduledFrom and scheduledTo, or reduce query nesting.');
   }
 
-  relationIds(node: RecordNode, field: string): string[] { return this.snapshot.relationIds(node, field); }
+  regions(node: RecordNode): ReadonlyMap<string, MarkdownRegion> {
+    // Unsaved occurrences share their template's Markdown, even when a query
+    // requests a different region handle for each occurrence.
+    const owner = node.projected ? this.records.action.get(node.record.frontMatter.occurrence.template)! : node;
+    let index = this.regionIndexes.get(owner);
+    if (!index) {
+      const {regions, errors} = parseRegions(owner.kind === 'entry' ? owner.record.content : owner.record.body);
+      index = new Map(regions.map(region => [region.id, region]));
+      this.regionIndexes.set(owner, index);
+      for (const message of errors) this.issues.push({severity: 'error', code: 'invalid_region',
+        file: owner.filePath ?? undefined, field: 'body', message: `${owner.handle}: ${message}`});
+    }
+    return index;
+  }
+
+  relationIds(node: RecordNode, field: string, selector?: RelationSelector): string[] {
+    return this.snapshot.relationIds(node, field, selector);
+  }
+  entryRelationships(entry: RecordNode, target: RecordNode): EntryRelationshipKind[] {
+    return this.snapshot.entryRelationships(entry, target.kind === 'project' ? 'projects' : 'actions', target.id);
+  }
   relatedProjectRelations(node: RecordNode) { return this.snapshot.relatedProjectRelations(node); }
 
-  private relatedNodes(node: RecordNode, field: string, actions?: readonly RecordNode[]): RecordNode[] {
+  private relatedNodes(node: RecordNode, field: string, actions?: readonly RecordNode[], selector?: RelationSelector): RecordNode[] {
     const target = relationKinds[node.kind][field]!;
-    const ids = new Set(this.relationIds(node, field));
+    const ids = new Set(this.relationIds(node, field, selector));
     const saved = [...ids].map(id => this.records[target].get(id)).filter((row): row is RecordNode => !!row);
     if (target !== 'action' || node.kind !== 'project' && node.kind !== 'artifact') return saved;
     return [...saved, ...(actions ?? []).filter(row => row.projected && ids.has(row.record.frontMatter.occurrence.template))];
@@ -473,8 +554,11 @@ export class QueryView {
   private projectionNode(id: string, action: Action, remember = true): RecordNode {
     const template = action.frontMatter.occurrence!.template;
     const node: RecordNode = {kind: 'action', id, record: action, projected: true, filePath: null,
-      description: this.snapshot.records.action.get(template)?.description ?? null, handle: `#action/${id}`};
-    if (remember) this.actionRecords.set(id, node);
+      description: this.snapshot.records.action.get(template)?.description ?? null, handle: formatResourceUrl({target: {kind: 'occurrence', templateId: action.frontMatter.occurrence!.template, original: action.frontMatter.occurrence!.original}})};
+    if (remember) {
+      this.actionRecords.set(id, node);
+      this.registerNode?.(node);
+    }
     return node;
   }
 
@@ -594,7 +678,8 @@ export class QueryView {
     for (const [key, value] of Object.entries(where)) {
       if (value == null || ['and', 'or', 'not'].includes(key) || key in relationKinds[kind]
         || kind === 'action' && ['occurrence', 'recurrenceExists'].includes(key) || kind === 'entry' && key === 'browse') continue;
-      const storedKey = key === 'regex' ? 'search' : key === 'projectIds' ? 'projects' : key === 'actionIds' ? 'actions' : key === 'relatedTo' ? 'related_to'
+      const storedKey = key === 'regex' ? 'search' : key === 'projectIds' ? 'projects' : key === 'actionIds' ? 'actions'
+        : key === 'relatedTo' ? 'related_to' : key === 'incomingProjectIds' ? 'related_from'
         : key.replace(/(From|To)$/, suffix => suffix === 'From' ? '_from' : '_to');
       args[storedKey] = value;
     }
@@ -609,7 +694,7 @@ export class QueryView {
         && ids.has(projectionId(node.record.frontMatter.occurrence)));
     }
     if (args.status) {
-      const statuses = new Set<string>(Array.isArray(args.status) ? args.status : [args.status]);
+      const statuses = new Set<string>(args.status);
       tests.push(node => {
         const current = status(node);
         return current != null && statuses.has(current);
@@ -623,14 +708,11 @@ export class QueryView {
         return value != null && (from == null || value >= from) && (to == null || value <= to);
       });
     }
-    for (const field of ['projects', 'actions', 'related_to']) {
-      if (!args[field]) continue;
-      const wanted = new Set<string>(args[field]);
+    for (const [key, field, selector] of associationFilters) {
+      if (!args[key]) continue;
+      const wanted = new Set<string>(args[key]);
       tests.push(node => {
-        // Match resolved outgoing declarations, excluding incoming-only links.
-        const ids: string[] = field === 'related_to'
-          ? this.relatedProjectRelations(node).filter(link => link.direction !== 'incoming').map(link => link.project.id)
-          : this.relationIds(node, field);
+        const ids = this.relationIds(node, field, selector);
         return wanted.size ? ids.some(id => wanted.has(id)) : ids.length === 0;
       });
     }
@@ -640,9 +722,9 @@ export class QueryView {
   async compile(kind: Kind, where: Where = {}, depth = 0, scope?: readonly RecordNode[], path = kind + 's', filterPath = path + '.where'): Promise<Predicate> {
     this.signal?.throwIfAborted();
     if (depth > 12) this.onBudgetExceeded('GraphQL filter nesting exceeds 12 levels.');
-    // Without regex, predicates are valid for any node of their kind. Regex
-    // must retain its candidate scope to preserve the worker's capacity limits.
-    const key = `${kind}:${depth}:${JSON.stringify(where)}:${scope && (hasSearch(where) || hasActionRelations(where)) ? JSON.stringify(scope.map(node => node.id)) : '*'}:${hasActionRelations(where) ? filterPath : ''}`;
+    // Regex work and recurrence expansion depend on the candidate scope.
+    const expandsActions = hasProjectedActionRelations(kind, where);
+    const key = `${kind}:${depth}:${JSON.stringify(where)}:${scope && (hasSearch(where) || expandsActions) ? JSON.stringify(scope.map(node => node.id)) : '*'}:${expandsActions ? filterPath : ''}`;
     let compiled = this.predicates.get(key);
     if (!compiled) {
       compiled = this.compileUncached(kind, where, depth, scope, path, filterPath);
@@ -682,7 +764,7 @@ export class QueryView {
         : action != null ? { type: 'action' as const, id: action } : null;
       const needle = (search ?? '').trim().toLowerCase();
       tests.push(node => (!from || rangeBoundary(node.id) >= from) && (!to || rangeBoundary(node.id) <= to)
-        && (!ref || entryReferences(node.record, ref)) && (!needle
+        && (!ref || this.snapshot.entryRelationships(node, ref.type === 'project' ? 'projects' : 'actions', ref.id).length > 0) && (!needle
         || [node.id, node.description ?? '', node.record.content].some(text => text.toLowerCase().includes(needle))));
     }
     let narrowed: RecordNode[] | undefined;
@@ -692,7 +774,7 @@ export class QueryView {
     });
     // Not async: each caller decides where a synchronous narrowing failure surfaces.
     const nested = (filter: Where, suffix: string) => this.compile(kind, filter, depth + 1,
-      hasSearch(filter) || hasActionRelations(filter) ? narrowScope() : undefined, path, `${filterPath}.${suffix}`);
+      hasSearch(filter) || hasProjectedActionRelations(kind, filter) ? narrowScope() : undefined, path, `${filterPath}.${suffix}`);
     if (where.and) {
       const predicates = await Promise.all(where.and.map(async (filter: Where, index: number) => nested(filter, `and.${index}`)));
       tests.push(node => predicates.every(p => p(node)));
@@ -706,29 +788,29 @@ export class QueryView {
       tests.push(node => !predicate(node));
     }
     for (const [field, target] of relationFields[kind]) {
-      const relation = where[field];
-      if (!relation) continue;
+      const filter = where[field];
+      if (!filter) continue;
+      const selector = relationSelector(filter);
+      const relation = selector && filter.some == null && filter.none == null ? {...filter, some: {}} : filter;
       for (const operator of ['some', 'none']) {
         if (relation[operator] == null) continue;
         const relatedWhere = relation[operator], relationPath = `${filterPath}.${field}.${operator}`;
         let actionScope: ReturnType<QueryView['actionCandidates']> | undefined;
-        if (target === 'action') {
-          const allowedTemplates = new Set(narrowScope().flatMap(node => node.kind === 'project' || node.kind === 'artifact'
-            ? this.relationIds(node, field) : []));
+        if (target === 'action' && kind !== 'entry') {
+          const allowedTemplates = new Set(narrowScope().flatMap(node => this.relationIds(node, field)));
           actionScope = this.actionCandidates(relatedWhere, undefined, undefined, allowedTemplates);
           await this.notice(relatedWhere, actionScope, relationPath, relationPath);
         }
-        const scoped = hasSearch(relatedWhere) || hasActionRelations(relatedWhere);
-        const relatedScope = scoped ? [...new Map(narrowScope().flatMap(node => this.relatedNodes(node, field, actionScope?.nodes))
+        const scoped = hasSearch(relatedWhere) || hasProjectedActionRelations(target, relatedWhere);
+        const relatedScope = scoped ? [...new Map(narrowScope().flatMap(node => this.relatedNodes(node, field, actionScope?.nodes, selector))
           .map(node => [node.id, node])).values()] : undefined;
         const predicate = await this.compile(target, relatedWhere, depth + 1, relatedScope, relationPath, relationPath);
         if (operator === 'none' && this.issues.length) throw new Error('Cannot evaluate none with record diagnostics: absence is unconfirmed. Inspect diagnostics and repair the records.');
         tests.push(node => {
-          const ids = this.relationIds(node, field);
-          if (operator === 'none' && ids.some(id => !this.records[target].has(id))) {
+          if (operator === 'none' && this.relationIds(node, field, selector).some(id => !this.records[target].has(id))) {
             throw new Error(`Cannot evaluate ${field}.none: a referenced record is missing.`);
           }
-          const found = this.relatedNodes(node, field, actionScope?.nodes).some(related => {
+          const found = this.relatedNodes(node, field, actionScope?.nodes, selector).some(related => {
             this.tick(); return predicate(related);
           });
           return operator === 'some' ? found : !found;
@@ -776,13 +858,14 @@ export class QueryView {
     const where = args.where ?? {};
     const hasTemplates = [...this.snapshot.records.action.values()].some(node => node.record.frontMatter.recurrence != null);
     const dynamic = hasTemplates && (kind === 'action' && (mayProject(where) && where.ids == null
-      || positiveActionIds(where).some(id => id.startsWith('~'))) || hasActionRelations(where));
+      || positiveActionIds(where).some(id => id.startsWith('~'))) || hasProjectedActionRelations(kind, where));
     const cacheKey = parent || hasSearch(where) || dynamic ? undefined : `${kind}:${JSON.stringify(where)}`;
     const cached = cacheKey === undefined ? undefined : this.snapshot.cachedMatches(cacheKey);
     if (cached) { this.tick(); return page(cached); }
     const exactIds: string[] | undefined = where.ids ?? undefined;
-    const expansion = kind === 'action' ? this.actionCandidates(where, parent, field) : undefined;
-    const candidates = expansion?.nodes ?? (parent ? this.relatedNodes(parent, field!)
+    // Entry tags and mentions identify individual records, never a template's entire series.
+    const expansion = kind === 'action' && parent?.kind !== 'entry' ? this.actionCandidates(where, parent, field) : undefined;
+    const candidates = expansion?.nodes ?? (parent ? this.relatedNodes(parent, field!, undefined, relationSelector(args))
       : exactIds ? [...new Set(exactIds)].map(id => this.records[kind].get(id)).filter((node): node is RecordNode => !!node)
         : needsPage ? [...this.snapshot.inCreatedOrder(kind)] : [...this.records[kind].values()]);
     const predicate = await this.compile(kind, where, 0, candidates, path);

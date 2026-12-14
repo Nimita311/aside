@@ -15,9 +15,9 @@ import { serializeAction } from '../src/source/serialize.js';
 import { normalizeMutationArguments } from '../src/graphql/inputs.js';
 import {executeGraphQLWithOwner as executeGraphQL, type MutationRunner, outcome} from './graphql-owner-fixture.js';
 
-const geo = '#location/?geo=51.503400,-0.127600;crs=wgs84;u=4';
-const other = '#location/?geo=37.7955,-122.3937';
-const postal = '#location/?postal=10%20Downing%20Street/London/UK/';
+const geo = 'aside:/location/?geo=51.503400,-0.127600;crs=wgs84;u=4';
+const other = 'aside:/location/?geo=37.7955,-122.3937';
+const postal = 'aside:/location/?postal=10%20Downing%20Street/London/UK/';
 const both = `${geo}&postal=10%20Downing%20Street/London/UK/`;
 const now = new Date(2026, 9, 30, 8);
 
@@ -55,7 +55,7 @@ describe('action location model and API', () => {
     expect(readFileSync(store.getActionFile(id)!, 'utf8')).not.toMatch(/^location:/m);
   });
 
-  it.each([null, '', ' ', '10 Downing Street', `[Office](${geo})`, 'geo:51.5,-0.1', '#location/?geo=91,0', `${geo}&unknown=x`])(
+  it.each([null, '', ' ', '10 Downing Street', `[Office](${geo})`, 'geo:51.5,-0.1', 'aside:/location/?geo=91,0', `${geo}&unknown=x`])(
     'rejects invalid or null create locations before any linked writes: %j', location => {
       expect(() => handleCapture(store, { content: 'Note', description: 'Note', projects: [{ name: 'Project', description: 'Project' }],
         actions: [{ name: 'Visit', description: 'Visit', location } as NewAction] }, now)).toThrow(/location/);
@@ -65,7 +65,7 @@ describe('action location model and API', () => {
     },
   );
 
-  it.each(['', ' ', 'Address', `[Office](${geo})`, '#location/?geo=0,181'])('rejects invalid update locations without changing the saved record: %j', location => {
+  it.each(['', ' ', 'Address', `[Office](${geo})`, 'aside:/location/?geo=0,181'])('rejects invalid update locations without changing the saved record: %j', location => {
     const id = create(geo), file = store.getActionFile(id)!, before = readFileSync(file, 'utf8');
     expect(() => handleUpdateAction(store, { id, name: 'Changed', location })).toThrow(/location/);
     expect(readFileSync(file, 'utf8')).toBe(before);
@@ -86,7 +86,7 @@ describe('action location model and API', () => {
     expect(metadata.custom).toEqual({ nested: true });
   });
 
-  it.each([null, 42, { venue: 'custom' }, '#location/?geo=91,0'])('retains invalid authored location for repair and reports it without erasing unrelated YAML: %j', location => {
+  it.each([null, 42, { venue: 'custom' }, 'aside:/location/?geo=91,0'])('retains invalid authored location for repair and reports it without erasing unrelated YAML: %j', location => {
     const id = create(), file = store.getActionFile(id)!;
     writeFileSync(file, `---\nname: Visit\ncreated: 2026-10-30T08:00\n${stringify({ location, extension: { retained: true } })}---\n\nBody\n`);
     store.rebuild();
@@ -144,7 +144,7 @@ describe('action location model and API', () => {
     const action = (created.data!.capture as any).createdActions[0];
     expect(action.location).toBe(postal);
     expect(created.extensions).toMatchObject({ complete: true, diagnostics: [] });
-    expect((created.extensions!.mutations as any[])[0]).toMatchObject({ error: null, notices: [{ code: 'location_geo_missing', recordHandle: `#action/${action.id}`, handle: postal }] });
+    expect((created.extensions!.mutations as any[])[0]).toMatchObject({ error: null, notices: [{ code: 'location_geo_missing', recordHandle: `aside:/action/${action.id}`, handle: postal }] });
     const cleared = await executeGraphQL(store, 'mutation', {
       document: 'mutation($id:ID!){updateAction(id:$id,input:{location:null}){error action{id location}}}', variables: { id: action.id },
     }, { mutate: run, geocodeAddress });

@@ -21,11 +21,27 @@ vi.mock('node:worker_threads', async () => {
     terminate() { return Promise.resolve(0); }
   } };
 });
-import { AutomationController } from '../src/automation/controller.js';
+import { AutomationController, automationStatusForRpc } from '../src/automation/controller.js';
 
 let controller: AutomationController | undefined;
 afterEach(async () => { await controller?.close(); controller = undefined; workers.length = 0; vi.unstubAllEnvs(); });
 describe('automation worker diagnostics', () => {
+  it('keeps large prompt snapshots out of oversized status replies without changing history', () => {
+    const run = {id: 'first', prompt: '\n'.repeat(500)} as RunRecord & {directory: string};
+    const inspection = {jobs: [], warning: 'Existing warning.', runs: [run, {...run, id: 'second'}]};
+    expect(automationStatusForRpc(inspection, JSON.stringify(inspection).length)).toBe(inspection);
+    const result = automationStatusForRpc(inspection, 1500);
+    expect(result.runs).toEqual([{id: 'first'}, {id: 'second'}]);
+    expect(result.warning).toContain('Existing warning. Prompt snapshots omitted');
+    expect(inspection.runs[0].prompt).toHaveLength(500);
+  });
+
+  it('reports an oversized status reply even when prompt removal cannot make it fit', () => {
+    const run = {id: 'large', args: ['x'.repeat(2048)]} as RunRecord & {directory: string};
+    expect(() => automationStatusForRpc({jobs: [], runs: [run]}, 1024)).toThrow(/exceeds the response limit/);
+    expect(() => automationStatusForRpc({jobs: [], runs: [], warning: 'x'.repeat(2048)}, 1024)).toThrow(/exceeds the response limit/);
+  });
+
   it('passes the unified native executable into the scheduling worker', () => {
     vi.stubEnv('ASIDE_NATIVE_BIN', '/fixtures/aside-native');
     controller = new AutomationController('/tmp/aside-controller-test');

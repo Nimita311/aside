@@ -53,7 +53,7 @@ const CERTIFICATE = 'snapshot.json';
 /** Alias-based indexes cannot prove that every stored vector used its digest.
  * A separate namespace establishes the pinned-generation contract on upgrade. */
 export function semanticIndexGenerationKey(identity: string): string {
-  return hashText(`pinned-generation-v1\n${identity}\n${CHUNKER_VERSION}`);
+  return hashText(`pinned-generation-v2\n${identity}\n${CHUNKER_VERSION}`);
 }
 
 /** Retrieval never repairs an index. Its instance lifecycle can schedule repair

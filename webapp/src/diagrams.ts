@@ -1,9 +1,12 @@
+import { highlightCode, renderMath } from './markdown-code';
 import DOMPurify from 'dompurify';
 import { alignWideBlocks, wrapWideBlock } from './wide-content';
 
 type Mermaid = (typeof import('mermaid'))['default'];
 type Theme = 'dark' | 'default';
+const kinds = ['mermaid', 'geojson', 'topojson', 'stl'] as const;
 interface Diagram {
+  kind: typeof kinds[number];
   host: HTMLElement;
   output: HTMLElement;
   source: string;
@@ -37,18 +40,19 @@ function loadMermaid(): Promise<Mermaid> {
 // Register only after Markdown sanitization and reference processing. Until
 // mounted and hydrated, a diagram is still readable as ordinary source code.
 export function prepareDiagrams(root: HTMLElement): void {
-  for (const code of root.querySelectorAll<HTMLElement>('pre > code.language-mermaid')) {
-    if (code.closest('.mermaid-diagram')) continue;
+  for (const code of root.querySelectorAll<HTMLElement>('pre > code[class]')) {
+    const kind = kinds.find(name => code.classList.contains('language-' + name));
+    if (!kind || code.closest('.mermaid-diagram')) continue;
     const pre = code.parentElement!;
     const host = document.createElement('div'); host.className = 'mermaid-diagram';
     const output = document.createElement('div'); output.className = 'mermaid-output'; output.hidden = true;
     const details = document.createElement('details'); details.className = 'mermaid-source'; details.open = true;
-    const summary = document.createElement('summary'); summary.textContent = 'Diagram source';
+    const summary = document.createElement('summary'); summary.textContent = kind === 'mermaid' ? 'Diagram source' : 'View source';
     const message = document.createElement('p'); message.className = 'mermaid-message'; message.hidden = true;
     message.setAttribute('role', 'status');
     const retry = document.createElement('button'); retry.type = 'button'; retry.className = 'mermaid-retry';
     retry.textContent = 'Retry diagram'; retry.hidden = true;
-    const diagram: Diagram = { host, output, source: code.textContent ?? '', details, message, retry };
+    const diagram: Diagram = { kind, host, output, source: code.textContent ?? '', details, message, retry };
     pre.replaceWith(host);
     details.append(summary, wrapWideBlock(pre));
     host.append(wrapWideBlock(output), message, retry, details);
@@ -115,8 +119,12 @@ function sanitizeDiagram(svg: string, id: string): string {
   return template.innerHTML;
 }
 
-async function draw(diagram: Diagram, appearance: Theme): Promise<string> {
+async function draw(diagram: Diagram, appearance: Theme): Promise<string | SVGSVGElement> {
   if (diagram.source.length > MAX_TEXT_SIZE) throw new Error('Diagram exceeds the 50,000 character limit.');
+  if (diagram.kind !== 'mermaid') {
+    const { renderGeometry } = await import('./geometry');
+    return renderGeometry(diagram.kind, diagram.source);
+  }
   const mermaid = await loadMermaid();
   // Jobs are serialized, including initialization, so a theme change cannot
   // change another diagram's configuration halfway through its async render.
@@ -159,7 +167,7 @@ async function hydrate(diagram: Diagram, root: HTMLElement, options: DiagramOpti
     if (current() && diagram.theme !== theme()) await hydrate(diagram, root, options);
     return;
   }
-  if (diagram.theme === theme()) return;
+  if (diagram.theme === theme() || (diagram.kind !== 'mermaid' && diagram.theme)) return;
   const commit = (paint: () => void) => {
     if (current()) (options.commit ?? (fn => fn()))(() => { if (current()) paint(); });
   };
@@ -171,7 +179,7 @@ async function hydrate(diagram: Diagram, root: HTMLElement, options: DiagramOpti
   const work = async () => {
     while (current() && diagram.theme !== theme()) {
       const appearance = theme();
-      let svg: string | undefined;
+      let svg: string | SVGSVGElement | undefined;
       let failure: unknown;
       try { svg = await draw(diagram, appearance); } catch (error) { failure = error; }
       if (!current()) return;
@@ -181,7 +189,8 @@ async function hydrate(diagram: Diagram, root: HTMLElement, options: DiagramOpti
         diagram.host.dataset.diagramState = svg ? 'ready' : 'error';
         if (svg) {
           const firstRender = !diagram.output.hasChildNodes();
-          diagram.output.innerHTML = svg;
+          if (typeof svg === 'string') diagram.output.innerHTML = svg;
+          else diagram.output.replaceChildren(svg);
           diagram.output.hidden = false;
           // Preserve the reader's source disclosure choice on theme refresh.
           if (firstRender) diagram.details.open = false;
@@ -210,6 +219,7 @@ async function hydrate(diagram: Diagram, root: HTMLElement, options: DiagramOpti
 // The app awaits this after mounting a view and before measuring navigation
 // geometry. Normal Markdown never loads Mermaid. Stale views cannot be painted.
 export async function renderDiagrams(root: HTMLElement, options: DiagramOptions = {}): Promise<void> {
+  await Promise.all([highlightCode(root, options), renderMath(root, options)]);
   alignWideBlocks(root);
   const hosts = Array.from(root.querySelectorAll<HTMLElement>('.mermaid-diagram'));
   if (diagrams.has(root)) hosts.unshift(root);

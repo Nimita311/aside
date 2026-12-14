@@ -3,7 +3,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { renderActionDetail, renderEntry, type RenderOptions } from '../src/render';
 import { loadApp } from './app-harness';
 
-const handle = '#location/?postal=10%20Downing%20Street/London/&geo=51.5034,-0.1276';
+const handle = 'aside:/location/?postal=10%20Downing%20Street/London/&geo=51.5034,-0.1276';
 const options: RenderOptions = {
   timeFormat: '24h', now: '2026-10-04T09:00', nowDate: new Date('2026-10-04T09:00'), expandProjects: false, expandActions: false,
   activeFilter: null, resolveName: (_type, id) => id, refMarks: () => [], onTagClick() {}, onAssetClick() {},
@@ -52,15 +52,15 @@ describe('copying location content', () => {
   });
 
   it('copies a postal-only chip without replacing its address with the display label', () => {
-    const postal = '#location/?postal=%E6%9D%B1%E4%BA%AC/%E5%8D%83%E4%BB%A3%E7%94%B0%E5%8C%BA/';
+    const postal = 'aside:/location/?postal=%E6%9D%B1%E4%BA%AC/%E5%8D%83%E4%BB%A3%E7%94%B0%E5%8C%BA/';
     const card = mount(`[Office](${postal})`);
     const range = document.createRange(); range.selectNodeContents(card.querySelector('.location-label')!);
     expect(copy(range).setData).toHaveBeenCalledWith('text/plain', `[Office](${postal})`);
   });
 
   it('round-trips postal periods in bare and labeled mentions with surrounding punctuation', () => {
-    const abbreviated = '#location/?postal=St.';
-    const canonical = '#location/?postal=Office/';
+    const abbreviated = 'aside:/location/?postal=St.';
+    const canonical = 'aside:/location/?postal=Office/';
     const source = `${abbreviated}, [**Street**](${abbreviated}) and ${canonical}.`;
     const card = mount(source);
     const range = document.createRange(); range.selectNodeContents(card.querySelector('.rendered-content')!);

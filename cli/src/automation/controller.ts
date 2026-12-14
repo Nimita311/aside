@@ -15,6 +15,26 @@ export interface AutomationInspection {
   /** Present on scoped, read-only inspection; false when live state is unavailable. */
   available?: boolean;
 }
+
+// A status listing spans many jobs. Keep individual prompts intact in run
+// history even when their combined size would disconnect the CLI.
+export function automationStatusForRpc(inspection: AutomationInspection, maxChars: number): AutomationInspection {
+  const fits = ({runs, ...summary}: AutomationInspection) => {
+    let chars = JSON.stringify({...summary, runs: []}).length + Math.max(0, runs.length - 1);
+    for (const run of runs) {
+      chars += JSON.stringify(run).length;
+      if (chars > maxChars) return false;
+    }
+    return chars <= maxChars;
+  };
+  if (fits(inspection)) return inspection;
+  const warning = 'Prompt snapshots omitted from this large listing. Read individual runs through AutomationRun.launchedPrompt or run.json.';
+  const listing = {...inspection, warning: [inspection.warning, warning].filter(Boolean).join(' '),
+    runs: inspection.runs.map(({prompt, ...run}) => run)};
+  if (!fits(listing)) throw new Error('Automation status exceeds the response limit. Query smaller pages of automation runs through GraphQL.');
+  return listing;
+}
+
 // The host pushes changed declarations; the worker owns deadlines and subprocesses
 // so synchronous instance reads and writes cannot delay dispatch.
 export class AutomationController {
@@ -31,7 +51,8 @@ export class AutomationController {
   private dispatches = new Map<number, {resolve: (result: DelegationDispatchResult) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>}>();
   private maintenance = new Map<number, {resolve: (result: {runs: number}) => void; reject: (error: Error) => void; timer: ReturnType<typeof setTimeout>}>();
   private finishClose?: () => void;
-  constructor(private storage: string, private delegation?: DelegationCallbacks) {}
+  constructor(private storage: string, private delegation?: DelegationCallbacks,
+    private saveResult?: (instance: string, run: RunRecord, directory: string) => string | undefined) {}
   dispatch(source: AutomationSource): Promise<DelegationDispatchResult> {
     if (!this.delegation || this.closing || this.failure) return Promise.reject(new Error(this.failure ?? 'Delegation runtime is unavailable.'));
     if (!this.worker) this.start();
@@ -56,14 +77,21 @@ export class AutomationController {
     const url = new URL(source ? '../../dist/automation-worker.js' : './automation-worker.js', import.meta.url);
     this.worker = new Worker(url, { workerData: { storage: this.storage, nativeBinary: nativeBinPath() } });
     this.worker.on('message', message => {
-      if (message.type === 'delegation-request') {
+      if (message.type === 'host-request') {
         try {
-          if (!this.delegation || this.closing) throw new Error('Delegation runtime is shutting down.');
-          const value = message.operation === 'prepare' ? this.delegation.prepare(message.request)
-            : this.delegation.complete(message.source, message.run);
-          this.worker?.postMessage({type: 'delegation-response', requestId: message.requestId, value});
+          let value;
+          if (message.operation === 'result') {
+            // Shutdown cancels active runs. Their results still belong in the timeline.
+            if (!this.saveResult) throw new Error('Automation result storage is unavailable.');
+            value = this.saveResult(message.instance, message.run, message.directory);
+          } else {
+            if (!this.delegation || this.closing) throw new Error('Delegation runtime is shutting down.');
+            value = message.operation === 'prepare' ? this.delegation.prepare(message.request)
+              : this.delegation.complete(message.source, message.run);
+          }
+          this.worker?.postMessage({type: 'host-response', requestId: message.requestId, value});
         } catch (error) {
-          this.worker?.postMessage({type: 'delegation-response', requestId: message.requestId, error: (error as Error).message});
+          this.worker?.postMessage({type: 'host-response', requestId: message.requestId, error: (error as Error).message});
         }
       }
       if (message.type === 'delegated') {

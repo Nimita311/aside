@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="660" height="240" viewBox="0 0 660 240" role="img" aria-labelledby="title desc">
+  <title id="title">A failed audio test on the Production timeline</title>
+  <desc id="desc">The Production entry shows a warning for instance/audio-test with exit code 1. Its stderr.txt link opens the saved error log, which reports no signal on channel 2.</desc>
+  <rect width="660" height="240" rx="14" fill="#f3f5fa"/>
+  <rect x="14" y="14" width="380" height="212" rx="11" fill="#fff" stroke="#d1d8e7"/>
+  <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" fill="#1d2841">
+    <rect x="33" y="29" width="123" height="29" rx="7" fill="#ddf4ff"/>
+    <path d="M44 37h8l7 7-8 8-7-7z" stroke="#0550ae" fill="none" stroke-width="1.6" stroke-linejoin="round"/>
+    <circle cx="48" cy="41" r="1.4" fill="#0550ae"/>
+    <text x="65" y="49" fill="#0550ae" font-size="16" font-weight="600">Production</text>
+    <path d="M35 74v133" stroke="#9a6700" stroke-width="4"/>
+    <path d="M61 75 51 93h20z M61 81v5" stroke="#9a6700" fill="none" stroke-linejoin="round" stroke-linecap="round" stroke-width="2"/>
+    <circle cx="61" cy="89.5" r="1.2" fill="#9a6700"/>
+    <text x="80" y="92" font-size="18" fill="#9a6700" font-weight="650">Warning</text>
+    <g font-size="18">
+      <text x="51" y="121" font-weight="650">Automation instance/audio-test</text>
+      <text x="51" y="144">(command, failed)</text>
+      <text x="51" y="172">Aside recorded exit code 1.</text>
+      <text x="51" y="201" fill="#0550ae" text-decoration="underline">stderr.txt</text>
+    </g>
+  </g>
+  <path d="M141 196h236q29 0 29-29v-17q0-18 18-18h9m-9-8 9 8-9 8" fill="none" stroke="#5476b3" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="441" y="49" width="205" height="142" rx="11" fill="#1d2841"/>
+  <path d="M441 96h205" stroke="#46516b"/>
+  <path d="M461 65h10l5 5v12h-15z M471 65v6h5" stroke="#b2c9ff" stroke-width="1.6" stroke-linejoin="round" fill="none"/>
+  <g font-family="ui-monospace, 'SF Mono', Consolas, monospace" font-size="18">
+    <text x="487" y="80" fill="#c3d6ff">stderr.txt</text>
+    <text x="461" y="132" fill="#fff">No signal on</text>
+    <text x="461" y="160" fill="#ffda92">channel 2.</text>
+  </g>
+</svg>

@@ -8,6 +8,7 @@ import { AUTOMATION_DEFAULT_TIMEOUT } from '../core/system-config.js';
 import type { RecordNode } from './query.js';
 import type { ParseIssue } from '../core/types.js';
 import type { AutomationJobRuntime, AutomationLogPage, AutomationLogStream, AutomationRunRuntime, AutomationRuntimeSnapshot } from './automation-runtime.js';
+import { formatResourceUrl } from '../core/resource-url.js';
 import { errorMessage } from '../core/error.js';
 
 export interface AutomationOwner {
@@ -45,17 +46,20 @@ export type AutomationRunDefinitionNode =
   | {script: string; args?: string[]}
   | {model: string; prompt: () => unknown};
 export interface AutomationNode {
+  handle: string;
   name: string;
   schedule: AutomationDefinition['schedule'] | null;
   run: AutomationRunDefinitionNode | null;
   enabled: boolean | null;
   timeout: string | null;
   overlap: AutomationDefinition['overlap'] | null;
+  resultProjects: string[] | null;
   next: () => Promise<string | null>;
   running: () => Promise<boolean | null>;
   log: (input: AutomationRunPageInput) => Promise<AutomationPage<AutomationRunNode>>;
 }
 export interface AutomationRunNode extends Omit<AutomationRunRuntime, 'key' | 'definedIn' | 'scope' | 'projectId'> {
+  handle: string;
   filePath: string;
   action: () => RecordNode | null;
   automation: () => Promise<AutomationNode | null>;
@@ -139,10 +143,12 @@ export class AutomationView {
       })();
     };
     return {
-      name, schedule: definition?.schedule ?? null, run,
+      name, handle: formatResourceUrl({target: {kind: 'automation', name, projectId: owner.projectId}}),
+      schedule: definition?.schedule ?? null, run,
       enabled: definition ? definition.enabled ?? true : null,
       timeout: definition ? definition.timeout ?? AUTOMATION_DEFAULT_TIMEOUT : null,
       overlap: definition ? definition.overlap ?? 'latest' : null,
+      resultProjects: definition ? definition.resultProjects ?? [] : null,
       next: async () => (await observe())?.next ?? null,
       running: async () => (await observe())?.running ?? null,
       log: input => this.log(owner, input, name),
@@ -160,7 +166,8 @@ export class AutomationView {
   runNode(run: AutomationRunRuntime): AutomationRunNode {
     const { key: _key, definedIn: _definedIn, scope: _scope, projectId, ...fields } = run;
     return {
-      ...fields, filePath: join(dirname(run.stdoutLog), 'run.json'),
+      ...fields, handle: formatResourceUrl({target: {kind: 'automation-run', id: run.id}}),
+      filePath: join(dirname(run.stdoutLog), 'run.json'),
       action: () => run.scope === 'action' && run.actionId ? this.options.action?.(run.actionId) ?? null : null,
       automation: async () => {
         this.options.signal?.throwIfAborted();

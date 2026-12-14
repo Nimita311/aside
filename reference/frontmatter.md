@@ -91,7 +91,7 @@ File: `actions/<creation-year>/<id>.md`; body is action context/instructions.
 | `calendar_account` | String | Optional readable account qualifier |
 | `duration` | Duration | Optional event length; see [default](configuration.md#behavior-defaults) |
 | `timezone` | Named zone | Optional qualifier for timed schedule; absent means floating |
-| `location` | String | Optional bare [location handle](urls.md#location-handles), quoted in YAML |
+| `location` | String | Optional bare [location URL](urls.md#location-urls), quoted in YAML |
 | `recurrence` | List | Optional [schedule history](#recurrence); present means template, including `[]` |
 | `occurrence` | Mapping | Optional immutable [occurrence provenance](#recurrence) |
 | `delegation` | Mapping | Optional [agent execution](#delegation) |
@@ -138,7 +138,7 @@ recurrence:
 | Item | Behavior |
 | --- | --- |
 | `delegation.run` | Required `{model, prompt}`; model from [execution catalog](configuration.md#execution-settings). |
-| `delegation.run.prompt` | Direct primary artifact handle; no literal text or attachment handle. |
+| `delegation.run.prompt` | Bare artifact ID for the primary instruction content. |
 | `delegation.timeout` | Optional; [default and bounds](configuration.md#behavior-defaults). |
 | Scheduling | Supplied by action; no script, schedule, enabled, or overlap declaration fields. |
 
@@ -156,7 +156,7 @@ Record: `artifacts/<creation-year>/<id>.md`. Attachments: immediate regular file
 | --- | --- |
 | Primary content | Empty body + one attachment → file; otherwise Markdown body. |
 | Attachment names | Single safe filename; no reserved staging names; exact case/Unicode disk spelling. |
-| Retrieval paths | Temporary metadata; author [handles](urls.md#record-handles), not absolute retrieval paths. |
+| Retrieval paths | Temporary metadata. Author [resource URLs](urls.md#resource-urls). |
 
 ## Automations
 
@@ -172,6 +172,7 @@ Record: `artifacts/<creation-year>/<id>.md`. Attachments: immediate regular file
 | `enabled` | Boolean | Optional |
 | `timeout` | ISO duration | Optional positive fixed duration, maximum 2,147,483,647 ms |
 | `overlap` | Enum | Optional `latest` or `skip` |
+| `resultProjects` | Project ID list | Tag one [timeline entry](../design/planning.md#timeline-results) per failure or nonempty result. Omit or use `[]` to disable. |
 
 | Schedule form | Fields |
 | --- | --- |
@@ -182,7 +183,7 @@ Record: `artifacts/<creation-year>/<id>.md`. Attachments: immediate regular file
 | Item | Behavior |
 | --- | --- |
 | Script arguments | String list; no shell. |
-| Agent prompt | Direct primary artifact handle. |
+| Agent prompt | Bare artifact ID for the primary instruction content. |
 | Unknown fields | Declaration errors. |
 | Execution settings | [Models, cwd, defaults, launch arguments](configuration.md#execution-settings). |
 | GraphQL representation | Structured artifact links and collection patches; distinct from persisted YAML shapes. |

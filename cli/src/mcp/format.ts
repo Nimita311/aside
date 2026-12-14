@@ -39,8 +39,13 @@ function formatBody(text: string): string {
   return `body: |\n${text.split('\n').map(line => `  ${line}`).join('\n')}`;
 }
 
+function artifactAddress(id: string): string {
+  try { return artifactHandle(id); }
+  catch { return `aside:/artifact/${id}`; } // Keep recovered IDs available for diagnosis.
+}
+
 export function formatArtifactIndex(item: IndexItem): string {
-  return `${formatIndexId(`#artifact/${item.id}`)} — ${formatScalar(oneLineDescription(item.description))}`;
+  return `${formatIndexId(artifactAddress(item.id))} — ${formatScalar(oneLineDescription(item.description))}`;
 }
 
 export function formatAttachmentFiles(snapshot: readonly AttachmentFile[] | undefined, id: string, filenames: readonly string[]): string[] {
@@ -65,7 +70,7 @@ export function formatArtifactMeta(
   attachments?: readonly AttachmentFile[],
 ): string {
   const fm = artifact.frontMatter;
-  const lines = [`id: ${formatScalar(id)}`, `handle: ${formatScalar(`#artifact/${id}`)}`, `name: ${formatScalar(fm.name)}`, `created: ${formatScalar(fm.created)}`];
+  const lines = [`id: ${formatScalar(id)}`, `handle: ${formatScalar(artifactAddress(id))}`, `name: ${formatScalar(fm.name)}`, `created: ${formatScalar(fm.created)}`];
   if (description !== undefined) lines.push(`description: ${formatScalar(oneLineDescription(description))}`);
   if (fm.attachments?.length) lines.push(`attachments: ${formatList(fm.attachments)}`);
   if (fm.attachments?.length) lines.push(...formatAttachmentFiles(attachments, id, fm.attachments));

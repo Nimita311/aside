@@ -76,8 +76,8 @@ describe('record deletion persistence', () => {
     const source = store = new Store(root, {reconcile: false});
     const {result} = trackMutation(source, () => source.deleteSavedRecord('artifact', id));
     expect(result.changes).toEqual([
-      {kind: 'attachment', id: `#artifact/${id}/copy.txt`, effect: 'REMOVED', path: hardlink},
-      {kind: 'attachment', id: `#artifact/${id}/file.txt`, effect: 'REMOVED', path: asset},
+      {kind: 'attachment', id: `aside:/artifact/${id}/copy.txt`, effect: 'REMOVED', path: hardlink},
+      {kind: 'attachment', id: `aside:/artifact/${id}/file.txt`, effect: 'REMOVED', path: asset},
       {kind: 'artifact', id, effect: 'REMOVED', path: file},
     ]);
     expect(existsSync(asset)).toBe(false);

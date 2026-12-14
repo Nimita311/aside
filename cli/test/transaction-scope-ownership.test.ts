@@ -25,7 +25,7 @@ afterEach(async () => {
 function fixture(savedPrompt = false) {
   const root = realpathSync(mkdtempSync('/private/tmp/aside-transaction-scope-'));
   const manifest = join(root, 'aside.md');
-  const declaration = savedPrompt ? 'automations:\n  task:\n    schedule: {at: "2099-01-01T00:00:00Z"}\n    run: {model: CUSTOM, prompt: "#artifact/2026-10-08-instructions"}\n' : '';
+  const declaration = savedPrompt ? 'automations:\n  task:\n    schedule: {at: "2099-01-01T00:00:00Z"}\n    run: {model: CUSTOM, prompt: "2026-10-08-instructions"}\n' : '';
   writeFileSync(manifest, `---\nid: transaction-owner\nname: Owner\n${declaration}---\n\n`);
   const host = new InstanceHost(new CalClient(null));
   host.configureSources({debounceMs: 60_000, reconciliationIntervalMs: 0});
@@ -52,7 +52,7 @@ describe('complete lifecycle mutation scope', () => {
       expect(f.depth()).toBe(1);
       return save(...args);
     });
-    const result = await f.graph(`mutation {updateInstance(input:{automations:{upsert:[{name:"task",schedule:{at:"2099-01-01T00:00:00Z"},run:{model:"CUSTOM",prompt:{create:{name:"Instructions",description:"Instructions",body:"Write a digest."}}}}]}}){error}}`);
+    const result = await f.graph(`mutation {updateInstance(input:{automations:{upsert:[{name:"task",schedule:{at:"2099-01-01T00:00:00Z"},execution:{model:"CUSTOM",instructionArtifact:{create:{name:"Instructions",description:"Instructions",body:"Write a digest."}}}}]}}){error}}`);
     expect(result.errors).toBeUndefined();
     expect(result.data.updateInstance.error).toBeNull();
     expect(write).toHaveBeenCalledOnce();
@@ -85,7 +85,7 @@ describe('complete lifecycle mutation scope', () => {
   it('retains linked partial effects when a later linked index commit fails', async () => {
     const f = fixture(true);
     vi.spyOn(f.store, 'addIndexEntry').mockImplementation(() => {throw new Error('Linked index failed');});
-    const result = await f.graph(`mutation {updateInstance(input:{automations:{upsert:[{name:"task",schedule:{at:"2099-01-01T00:00:00Z"},run:{model:"CUSTOM",prompt:{create:{name:"Instructions",description:"Instructions",body:"Saved instructions."}}}}]}}){error}}`);
+    const result = await f.graph(`mutation {updateInstance(input:{automations:{upsert:[{name:"task",schedule:{at:"2099-01-01T00:00:00Z"},execution:{model:"CUSTOM",instructionArtifact:{create:{name:"Instructions",description:"Instructions",body:"Saved instructions."}}}}]}}){error}}`);
     expect(result.errors).toBeUndefined();
     expect(result.data.updateInstance.error).toContain('Linked index failed');
     expect(f.accounted).toHaveBeenCalledExactlyOnceWith(result.extensions.mutations[0].changes);

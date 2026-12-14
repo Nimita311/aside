@@ -6,7 +6,7 @@ import type { RemoteStore } from '../lib/remote-store';
 import type { ViewState } from '../src/route';
 import type { DateReference } from '../src/date-reference';
 import type { createContextPanel } from '../src/context-panel';
-import type { RenderOptions } from '../src/render';
+import { renderEntry, type RenderOptions } from '../src/render';
 import type { HotSet, PendingUpdate } from '../../cli/src/core/data-snapshot';
 import { usable } from '../src/modal';
 import { loadApp } from './app-harness';
@@ -66,12 +66,12 @@ async function setup(initialWidth = 1600, initialAllowedLinkSchemes?: readonly s
     if (!match) return new Response('', { status: 404 });
     const id = match[1];
     if (!match[2]) return Response.json({ id, name: id, path: `/fixture/${id}` });
-    const data = snapshotFixture(id, `Review #action/${action} before launch.`);
+    const data = snapshotFixture(id, `Review aside:/action/${action} before launch.`);
     if (allowedLinkSchemes) data.instance!.manifest.config = { webapp: { allowedLinkSchemes } };
     if (renamed) data.projects[0][1].frontMatter.name = 'Renamed program';
     data.weeks[0][1][0].meta.projects = [project];
-    data.projects[0][1].body = `The project body links to #action/${action}.\n\nA second paragraph preserves the reader's place.`;
-    data.actions[0][1].body = `The action depends on #project/${otherProject}.`;
+    data.projects[0][1].body = `The project body links to aside:/action/${action}.\n\nA second paragraph preserves the reader's place.`;
+    data.actions[0][1].body = `The action depends on aside:/project/${otherProject}.`;
     data.indexes.projects.push({ id: otherProject, description: 'Related program' });
     data.projects.push([otherProject, { frontMatter: { name: 'Other program', created: '2026-10-03T09:00' }, body: 'Other project body.' }]);
     data.relations.entriesByEntity.push([`#project/${project}`, ['2026-10-04T10:00']], [`#action/${action}`, ['2026-10-04T10:00']]);
@@ -96,6 +96,21 @@ function timelineProject(): HTMLElement { return document.querySelector<HTMLElem
 function title(): string | null { return document.querySelector('#side-panel-body .entity-title')?.textContent ?? null; }
 
 describe('context panel application navigation', () => {
+  it('routes qualified artifact embeds through attachment resolution in the named instance', async () => {
+    const { api } = await setup();
+    const target = 'aside://personal/artifact/2026-10-04-guide';
+    const content = `![Primary](${target})\n\n![Exact](${target}/cover%20final.png)\n\n![Asset](aside://personal/asset/gallery/photo.png)`;
+    const entry = { meta: { created: '2026-10-04T10:00' }, weekFile: '2026-09-28', content };
+    const card = renderEntry(entry, api.getRenderOpts(), document.createElement('main'));
+    const urls = Array.from(card.querySelectorAll('img'), image => new URL(image.src));
+    expect(urls.map(url => url.pathname)).toEqual([
+      '/-/api/instances/personal/attachment', '/-/api/instances/personal/attachment', '/-/api/instances/personal/files/gallery/photo.png',
+    ]);
+    expect(urls.slice(0, 2).map(url => url.searchParams.get('url'))).toEqual([
+      'aside:/artifact/2026-10-04-guide', 'aside:/artifact/2026-10-04-guide/cover%20final.png',
+    ]);
+  });
+
   it('keeps Context open when its compact Summary launcher is parked during the click', async () => {
     const { api } = await setup(1120);
     await vi.waitFor(() => expect(element('btn-workspace-summary').hidden).toBe(false));
@@ -166,7 +181,7 @@ describe('context panel application navigation', () => {
   it('does not start a query collector after a pending source read is cancelled', async () => {
     const { api } = await setup(1120);
     const store = api.state.store!;
-    api.state.source = '#artifact/2026-10-04-query/source.json';
+    api.state.source = 'aside:/artifact/2026-10-04-query/source.json';
     vi.spyOn(store, 'getArtifact').mockResolvedValue({ frontMatter: { name: 'Query', created: '2026-10-04', attachments: ['source.json'] }, body: '' });
     let complete!: (value: string) => void;
     const read = vi.spyOn(store, 'getAsset').mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));

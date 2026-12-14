@@ -63,7 +63,7 @@ describe('capture → query round trip', () => {
     'echo "done ✓"',
     '```',
     '',
-    `Coordinated with #project/${PROJECT_ID} on #action/${ACTION_ID}. Next: backfill.`,
+    `Coordinated with aside:/project/${PROJECT_ID} on aside:/action/${ACTION_ID}. Next: backfill.`,
   ].join('\n');
 
   const PROJECT_BODY = [
@@ -102,9 +102,12 @@ describe('capture → query round trip', () => {
     expect(entries[0].meta.actions).toEqual([ACTION_ID]);
 
     // --- entries read back the exact content and links ---
-    const { entries: { nodes: [entry], totalCount } } = await read('{ entries { totalCount nodes { id content projects { nodes { id } } actions { nodes { id } } } } }');
+    const { entries: { nodes: [entry], totalCount } } = await read('{ entries { totalCount nodes { id content projects { nodes { project { id } relationships } } actions { nodes { action { id } relationships } } } } }');
     expect(totalCount).toBe(1);
-    expect(entry).toEqual({ id: '2026-05-06T14:30', content: ENTRY_CONTENT, projects: { nodes: [{ id: PROJECT_ID }] }, actions: { nodes: [{ id: ACTION_ID }] } });
+    expect(entry).toEqual({ id: '2026-05-06T14:30', content: ENTRY_CONTENT,
+      projects: { nodes: [{ project: { id: PROJECT_ID }, relationships: ['TAGGED', 'MENTIONED'] }] },
+      actions: { nodes: [{ action: { id: ACTION_ID }, relationships: ['TAGGED', 'MENTIONED'] }] },
+    });
     expect(entry.content).toContain('```bash'); // code fence preserved, not swallowed
 
     // --- entry filters resolve against the captured metadata ---

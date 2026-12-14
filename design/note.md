@@ -80,7 +80,7 @@ actions: [2026-05-02-deploy-db]
 Content goes here. Can use any markdown formatting
 including headings, lists, code blocks, etc.
 
-Need to coordinate with #project/2026-04-15-infra on #action/2026-05-02-deploy-db.
+Need to coordinate with aside:/project/2026-04-15-infra on aside:/action/2026-05-02-deploy-db.
 ````
 
 - **Preamble**: `---` marks the start of a new entry, immediately followed by the metadata block.
@@ -108,14 +108,10 @@ Typical entry: one project, zero or one action, zero entry references. Multiple 
 
 ### Inline Mentions
 
-Entities can be mentioned inline in content using the `#type/id` syntax:
-- `#project/2026-05-02-migration` — reference a project
-- `#action/2026-05-02-deploy-db` — reference an action
-- `#entry/2026-05-02T14:30` — reference another entry
-- `#artifact/2026-05-02-migration-plan` — reference an artifact
-- `#artifact/2026-05-02-migration-plan/schema.png` — reference an attachment by exact filename
-
-Project, action, and entry mentions are informal cross-references; project/action associations come only from metadata. Artifact references establish [backlinks and contextual associations](artifact.md#references-and-rendering).
+Use [Aside URLs](interfaces.md#resource-references) for inline mentions. Within a
+checkout, project and action timelines include entries tagged with or linking
+to the resource. Tags define membership. Artifact links establish
+[backlinks and contextual associations](artifact.md#references-and-rendering).
 
 ## What Goes In
 

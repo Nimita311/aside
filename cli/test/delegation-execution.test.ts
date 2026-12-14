@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from '
 import { join } from 'node:path';
 import { init } from '../src/source/bootstrap.js';
 import { Store } from '../src/source/store.js';
-import { createArtifact } from '../src/mcp/tools/artifact.js';
+import { createArtifact, handleUpdateArtifact } from '../src/mcp/tools/artifact.js';
 import { handleCapture } from '../src/mcp/tools/capture.js';
 import { handleUpdateAction } from '../src/mcp/tools/update.js';
 import { InstanceHost } from '../src/daemon/host.js';
@@ -47,10 +47,10 @@ function agent(body: string) {
   writeFileSync(path, `let prompt=''; process.stdin.on('data', chunk=>prompt+=chunk); process.stdin.on('end',()=>{${body}});`);
   writeFileSync(join(dir, '.aside'), JSON.stringify({execution: {models: {external: {command: process.execPath, args: [path]}}}}));
 }
-const declaration = () => ({run: {model: 'external', prompt: `#artifact/${prompt}`}});
+const declaration = () => ({run: {model: 'external', prompt: `${prompt}`}});
 function task(fields: Record<string, any> = {}) {return handleCapture(host.load(dir).store, {content: 'Context', description: 'Context', actions: [{name: 'Delegated work', description: 'Work', body: 'Action-specific context.', delegation: declaration(), ...fields}]}).createdActionIds[0];}
 async function graph(document: string, mode = 'query', variables?: Record<string, unknown>) {return JSON.parse((await hostGraphQL(host, dir, mode, {document, variables})).text);}
-async function dispatch(id: string) {return graph('mutation($id: ID!) {runDelegation(id: $id) {__typename id name status filePath stdoutLog stderrLog latenessMs action {id status occurrence {projected}} automation {name}}}', 'mutate', {id});}
+async function dispatch(id: string) {return graph('mutation($id: ID!) {runDelegation(id: $id) {__typename id name status prompt filePath stdoutLog stderrLog latenessMs action {id status occurrence {projected}} automation {name}}}', 'mutate', {id});}
 async function finished(id: string) {
   let result: any;
   await vi.waitFor(async () => {
@@ -77,11 +77,15 @@ describe('delegation execution through GraphQL and the worker', () => {
     const action = await finished(id);
     expect(action.status).toBe('DONE');
     expect(action.delegationLog.nodes[0]).toMatchObject({status: 'SUCCEEDED', completionError: null, output: {text: 'Result\n'}});
+    const instance = host.load(dir).store.getManifest().id;
+    expect(receipt.prompt).toBe(action.delegationLog.nodes[0].prompt);
     expect(action.delegationLog.nodes[0].prompt).toBe(`This is an Aside action delegation. The user has delegated an action to you to complete. A successful exit marks this action done. Follow the user's instructions autonomously.
 
-Instance: ${host.load(dir).store.getManifest().id}
-Action: #action/${id}
-User's instruction: #artifact/${prompt}`);
+Delegation: aside://${instance}/action/${id}/delegation
+
+The following user instructions are reproduced verbatim from aside://${instance}/artifact/${prompt}
+
+Perform the action.`);
     expect((await graph('{activeInstance {automationLog {totalCount}}}')).data.activeInstance.automationLog.totalCount).toBe(0);
   });
   it('leaves a future projection unsaved at launch and materializes it on completion', async () => {
@@ -91,11 +95,12 @@ User's instruction: #artifact/${prompt}`);
     const result = await dispatch(id);
     expect(result.errors).toBeUndefined();
     expect(result.data.runDelegation.action).toMatchObject({id, occurrence: {projected: true}});
-    expect(JSON.parse(readFileSync(result.data.runDelegation.filePath, 'utf8')).prompt).toContain(`Instance: ${host.load(dir).store.getManifest().id}
-Action: #action/${id}`);
     expect(host.load(dir).store.getActions().size).toBe(1);
     expect(result.extensions.mutations[0].changes).toEqual([]);
-    expect((await finished(id)).status).toBe('DONE');
+    const action = await finished(id);
+    expect(action.status).toBe('DONE');
+    expect(action.delegationLog.nodes[0].prompt).toContain(
+      `Delegation: aside://${host.load(dir).store.getManifest().id}/action/${template}/occurrence/2099-01-01T09:00:00Z/delegation`);
     const saved = (await graph('{action(id: "'+id+'") {id occurrence {projected} delegationLog {nodes {action {id}}}}}')).data.action;
     expect(saved.occurrence.projected).toBe(false); expect(saved.id).not.toBe(id);
     expect(saved.delegationLog.nodes[0].action.id).toBe(saved.id);
@@ -137,6 +142,16 @@ Action: #action/${id}`);
     }, {timeout: 5000});
     expect(host.load(dir).store.getActions().size).toBe(1);
   }, 10000);
+  it('fails before spawning the agent if the instructions have been emptied since authoring', async () => {
+    const id = task();
+    handleUpdateArtifact(host.load(dir).store, {id: prompt, body: ''});
+    const result = await dispatch(id);
+    expect(result.errors).toBeUndefined();
+    const action = await finished(id);
+    expect(action.status).toBe('BACKLOG');
+    expect(action.delegationLog.nodes[0]).toMatchObject({status: 'FAILED', error: expect.stringMatching(/empty|blank/i), prompt: null});
+    expect(JSON.parse(readFileSync(result.data.runDelegation.filePath, 'utf8')).pid).toBeUndefined();
+  });
   it('keeps failures and timeouts unresolved', async () => {
     agent('process.exit(7);');
     const id = task({scheduled: '2099-01-01T09:00', timezone: 'UTC'});
@@ -146,7 +161,7 @@ Action: #action/${id}`);
     const failed = await finished(id); expect(failed.status).toBe('SCHEDULED');
     expect(failed.delegationLog.nodes[0].status).toBe('FAILED');
     agent('setInterval(()=>{}, 10000);');
-    await graph(`mutation {updateAction(id: "${id}", input: {delegation: {run: {model: "external", prompt: {existingId: "${prompt}"}}, timeout: "PT0.1S"}}) {error}}`, 'mutate');
+    await graph(`mutation {updateAction(id: "${id}", input: {delegation: {execution: {model: "external", instructionArtifact: {existingId: "${prompt}"}}, timeout: "PT0.1S"}}) {error}}`, 'mutate');
     await dispatch(id); expect((await finished(id)).delegationLog.nodes[0].status).toBe('TIMED_OUT');
   });
   it('rejects concurrent launches and marks an action done even if cancelled during the run', async () => {
@@ -165,7 +180,7 @@ Action: #action/${id}`);
   it.each(['schedule', 'body', 'delegation', 'clear'])('marks an action done after successful execution while preserving edits: %s', async field => {
     agent("setTimeout(()=>console.log('Result'), 300);"); const id = task(); await dispatch(id);
     const input = field === 'schedule' ? {scheduled: '2099-01-01T09:00'} : field === 'body' ? {body: 'New work to perform.'}
-      : field === 'clear' ? {delegation: null} : {delegation: {run: {model: 'external', prompt: {existingId: prompt}}, timeout: 'PT1M'}};
+      : field === 'clear' ? {delegation: null} : {delegation: {execution: {model: 'external', instructionArtifact: {existingId: prompt}}, timeout: 'PT1M'}};
     const changed = await graph('mutation($id: ID!, $input: UpdateActionInput!) {updateAction(id: $id, input: $input) {error}}', 'mutate', {id, input});
     expect(changed.errors).toBeUndefined();
     const state = await finished(id); expect(state.status).toBe('DONE');
@@ -192,6 +207,7 @@ Action: #action/${id}`);
   it('mirrors automation run details, recent-run paging and outcome filters', async () => {
     const id = task();
     const first = await dispatch(id); await finished(id);
+    handleUpdateArtifact(host.load(dir).store, {id: prompt, body: 'Use the revised instructions.'});
     agent('process.exit(7);');
     const second = await dispatch(id); await finished(id);
     const result = await graph(`{action(id: "${id}") {
@@ -200,7 +216,7 @@ Action: #action/${id}`);
         filePath stdoutLog stderrLog automation {name timeout run {model}} action {id}
         output(stream: STDERR) {text offset nextOffset totalBytes}
       }}
-      older: delegationLog(limit: 1, offset: 1) {totalCount offset count nodes {id status}}
+      older: delegationLog(limit: 1, offset: 1) {totalCount offset count nodes {id status prompt}}
       failed: delegationLog(where: {name: "delegation", status: [FAILED]}) {totalCount nodes {id exitCode}}
       selected: delegationLog(where: {id: "${first.data.runDelegation.id}"}) {totalCount nodes {id}}
       empty: delegationLog(where: {status: []}) {totalCount nodes {id}}
@@ -212,13 +228,14 @@ Action: #action/${id}`);
     expect(recent.nodes[0]).toMatchObject({id: second.data.runDelegation.id, status: 'FAILED', model: 'external',
       cwd: realpathSync(dir), command: process.execPath, args: [join(dir, 'agent.cjs')], pid: expect.any(Number), exitCode: 7,
       signal: null, latenessMs: expect.any(Number), started: expect.any(String), finished: expect.any(String),
-      occurrence: expect.any(String), prompt: expect.stringContaining(`User's instruction: #artifact/${prompt}`),
+      occurrence: expect.any(String), prompt: expect.stringContaining(`aside://${host.load(dir).store.getManifest().id}/artifact/${prompt}\n\nUse the revised instructions.`),
       action: {id}, automation: {name: 'delegation', timeout: 'PT30M', run: {model: 'external'}},
       output: {text: '', offset: 0, nextOffset: 0, totalBytes: 0}});
     expect(JSON.parse(readFileSync(recent.nodes[0].filePath, 'utf8')).exitCode).toBe(7);
     expect(recent.nodes[0].stdoutLog).toBe(second.data.runDelegation.stdoutLog);
     expect(recent.nodes[0].stderrLog).toBe(second.data.runDelegation.stderrLog);
-    expect(result.data.action.older).toEqual({totalCount: 2, offset: 1, count: 1, nodes: [{id: first.data.runDelegation.id, status: 'SUCCEEDED'}]});
+    expect(result.data.action.older).toEqual({totalCount: 2, offset: 1, count: 1,
+      nodes: [{id: first.data.runDelegation.id, status: 'SUCCEEDED', prompt: expect.stringContaining('Perform the action.')}]});
     expect(result.data.action.failed).toEqual({totalCount: 1, nodes: [{id: second.data.runDelegation.id, exitCode: 7}]});
     expect(result.data.action.selected).toEqual({totalCount: 1, nodes: [{id: first.data.runDelegation.id}]});
     expect(result.data.action.empty).toEqual({totalCount: 0, nodes: []});

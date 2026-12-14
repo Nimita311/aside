@@ -1,15 +1,18 @@
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync, realpathSync, renameSync, symlinkSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, realpathSync, renameSync, symlinkSync } from 'node:fs';
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Store } from '../src/source/store.js';
-import { buildShowRoute } from '../src/mcp/tools/show.js';
+import { buildResourceShowRoute, buildShowRoute } from '../src/mcp/tools/show.js';
 import { startWeb } from '../src/web/locate.js';
 import {availableInstances, registrationPath} from '../src/source/instance-admission.js';
 import { APP_SHELL_CSP, type AsideWebServer, type WebBackend } from '../src/web/server.js';
+import { InstanceHost } from '../src/daemon/host.js';
+import { CalClient } from '../src/mcp/calendar/client.js';
+import { entityKey } from '../src/core/record-reference.js';
 
 const APP_DIR = fileURLToPath(new URL('../../webapp', import.meta.url));
 
@@ -51,6 +54,28 @@ function writeFixture(dir: string): void {
   }
 }
 
+it('changes qualified timeline references when the instance ID becomes ambiguous', async () => {
+  const fixture = mkdtempSync(join(tmpdir(), 'aside-web-qualified-'));
+  const first = join(fixture, 'first'), other = join(fixture, 'other');
+  const host = new InstanceHost(new CalClient(null));
+  try {
+    writeFixture(first);
+    writeFixture(other);
+    const week = join(first, 'notes', '2026', '2026-04-27.md');
+    writeFileSync(week, readFileSync(week, 'utf8').replace('Untagged entry.', 'See aside://web-test/project/2026-01-15-alpha.'));
+    const store = host.load(first).store;
+    const entries = () => store.getRelations().entriesByEntity.get(entityKey('project', '2026-01-15-alpha'));
+    expect(entries()).toEqual(['2026-04-29T14:00', '2026-04-28T10:00']);
+    host.setKnownPaths(() => [first, other]);
+    expect(entries()).toEqual(['2026-04-28T10:00']);
+    host.setKnownPaths(() => [first]);
+    expect(entries()).toEqual(['2026-04-29T14:00', '2026-04-28T10:00']);
+  } finally {
+    await host.close();
+    rmSync(fixture, { recursive: true, force: true });
+  }
+});
+
 describe('buildShowRoute', () => {
   let dir: string;
   let store: Store;
@@ -76,6 +101,28 @@ describe('buildShowRoute', () => {
     expect(buildShowRoute(store, { project: '2026-01-15-alpha', asset: 'assets/notes.md' })).toBe('project/2026-01-15-alpha/asset/assets/notes.md');
   });
 
+  it('builds a browser view from a resource URL and retains its fragment', () => {
+    const url = 'aside:/project/2026-01-15-alpha';
+    expect(buildResourceShowRoute(store, { url })).toBe('project/2026-01-15-alpha/detail');
+    expect(buildResourceShowRoute(store, { url: `${url}?view=timeline&search=release&order=CREATED_ASC#progress` }))
+      .toBe('project/2026-01-15-alpha?search=release&order=CREATED_ASC#progress');
+    expect(buildResourceShowRoute(store, { url: 'aside:/project/2026-01-15-alpha/automation/nightly%2Freview' }))
+      .toBe('project/2026-01-15-alpha/automation/nightly%2Freview');
+    expect(() => buildResourceShowRoute(store, { url: `aside://web-test${url.slice('aside:'.length)}` })).toThrow(/source-relative/);
+    expect(() => buildResourceShowRoute(store, { url, action: '2026-01-20-ship-it' })).toThrow(/typed target fields/);
+  });
+
+  it.each([
+    ['entry/2026-04-28T10:00', 'entry/2026-04-28T10:00'],
+    ['project/2026-01-15-alpha', 'project/2026-01-15-alpha/detail'],
+    ['action/2026-01-20-ship-it', 'action/2026-01-20-ship-it/detail'],
+    ['artifact/2026-10-02-report', 'artifact/2026-10-02-report'],
+    ['action/daily/occurrence/2026-01-20', 'action/daily/occurrence/2026-01-20'],
+  ])('opens a region in its source record at %s', (path, route) => {
+    const url = `aside:/${path}/region/status?view=timeline&search=release`;
+    expect(buildResourceShowRoute(store, {url})).toBe(`${route}?search=release#region/status`);
+  });
+
   it('opens artifacts and exact attachments while preserving project/action scope', () => {
     expect(buildShowRoute(store, { artifact: '2026-10-02-report' })).toBe('artifact/2026-10-02-report');
     expect(buildShowRoute(store, { project: '2026-01-15-alpha', artifact: '2026-10-02-report' })).toBe('project/2026-01-15-alpha/artifact/2026-10-02-report');
@@ -87,7 +134,7 @@ describe('buildShowRoute', () => {
     try {
       writeFixture(directory);
       const id = '2026-10-02-report';
-      const source = `#artifact/${id}/decisions.json`;
+      const source = `aside:/artifact/${id}/decisions.json`;
       const attachment = join(directory, 'artifacts', '2026', id, 'decisions.json');
       const record = join(directory, 'artifacts', '2026', `${id}.md`);
       // Definition contents are inspected by the browser; show validates the
@@ -103,8 +150,8 @@ describe('buildShowRoute', () => {
       for (const target of targets) expect(buildShowRoute(sourceStore, { ...target, source, search: ' C++ [x] ' })).toBe(`${buildShowRoute(sourceStore, target)}?${new URLSearchParams({ source, search: 'C++ [x]' })}`);
       expect(buildShowRoute(sourceStore, { source, search: '  ' })).toBe(`?${new URLSearchParams({ source })}`);
       expect(() => buildShowRoute(sourceStore, { source: id })).toThrow(/exact artifact attachment/);
-      expect(() => buildShowRoute(sourceStore, { source: `#artifact/${id}` })).toThrow(/exact artifact attachment/);
-      expect(() => buildShowRoute(sourceStore, { source: '#artifact/2026-10-02-missing/decisions.json' })).toThrow(/query artifacts/);
+      expect(() => buildShowRoute(sourceStore, { source: `aside:/artifact/${id}` })).toThrow(/exact artifact attachment/);
+      expect(() => buildShowRoute(sourceStore, { source: 'aside:/artifact/2026-10-02-missing/decisions.json' })).toThrow(/query artifacts/);
       expect(() => buildShowRoute(store, { source })).toThrow(/not indexed/);
       rmSync(attachment);
       expect(() => buildShowRoute(sourceStore, { source })).toThrow(/not found or unavailable/);
@@ -114,7 +161,7 @@ describe('buildShowRoute', () => {
   });
 
   it('rejects malformed or missing artifact targets and conflicting documents', () => {
-    expect(() => buildShowRoute(store, { filename: 'summary.PDF' })).toThrow(/pass artifact/);
+    expect(() => buildShowRoute(store, { filename: 'summary.PDF' })).toThrow(/requires an artifact ID/);
     expect(() => buildShowRoute(store, { artifact: '2026-10-02-report', entry: '2026-04-28T10:00' })).toThrow(/mutually exclusive/);
     expect(() => buildShowRoute(store, { artifact: '2026-10-02-report', asset: 'assets/notes.md' })).toThrow(/mutually exclusive/);
     expect(() => buildShowRoute(store, { artifact: '2026-10-02-missing' })).toThrow(/query artifacts/);
@@ -125,8 +172,8 @@ describe('buildShowRoute', () => {
   });
 
   it('rejects invalid combinations', () => {
-    expect(() => buildShowRoute(store, { project: '2026-01-15-alpha', action: '2026-01-20-ship-it' })).toThrow(/not both/);
-    expect(() => buildShowRoute(store, { detail: true })).toThrow(/pass project or action/);
+    expect(() => buildShowRoute(store, { project: '2026-01-15-alpha', action: '2026-01-20-ship-it' })).toThrow(/single timeline filter/);
+    expect(() => buildShowRoute(store, { detail: true })).toThrow(/requires a project ID or an action ID/);
     expect(() => buildShowRoute(store, { project: '2026-01-15-alpha', detail: true, entry: '2026-04-28T10:00' })).toThrow(/mutually exclusive/);
   });
 
@@ -372,6 +419,8 @@ describe('web server', () => {
     dir = join(tmpdir(), `aside-web-serve-${Date.now()}`);
     writeFixture(dir);
     owner = await startWeb(APP_DIR, { instances: () => availableInstances([dir]), register: async () => null, remove: () => {}, load: () => {},
+      inspectResource: async (path, target) => path === realpathSync(dir) && target.kind === 'automation' && target.name === 'weekly/review'
+        ? { kind: 'automation', name: target.name, enabled: false } : null,
       years: () => {const store = new Store(dir); try {return store.getSourceMetadata().years;} finally {store.close();}},
       subscribe: (_path, changed) => {publishedChange = changed; return () => {publishedChange = undefined;};},
       data: async () => { throw new Error('No data fixture'); } }, 0);
@@ -385,6 +434,20 @@ describe('web server', () => {
   it('binds the HTTP listener only to loopback', () => {
     expect(owner.origin).toBe(`http://localhost:${owner.port}`);
     expect((owner as unknown as { server: http.Server }).server.address()).toMatchObject({ address: '127.0.0.1', port: owner.port });
+  });
+
+  it('resolves inspection requests only within the addressed checkout', async () => {
+    const endpoint = '/-/api/instances/web-test/resource?';
+    const read = (url: string) => rawGet(owner.port, endpoint + new URLSearchParams({ url }));
+    expect(JSON.parse((await read('aside:/automation/weekly%2Freview')).body))
+      .toEqual({ kind: 'automation', name: 'weekly/review', enabled: false });
+    expect((await read('aside:/automation/missing')).status).toBe(404);
+    expect((await read('aside://other/automation/weekly%2Freview')).status).toBe(400);
+  });
+
+  it('rejects a region as an attachment URL', async () => {
+    const url = 'aside:/artifact/2026-10-02-report/region/status';
+    expect((await rawGet(owner.port, '/-/api/instances/web-test/attachment?' + new URLSearchParams({url}))).status).toBe(400);
   });
 
   it('lists registered instance metadata without loading data stores', async () => {

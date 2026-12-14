@@ -11,7 +11,7 @@ import { parseManifest, parseProjectFile } from '../src/core/parser.js';
 import {hostGraphQL} from './support/graphql-host.js';
 
 let dir: string, store: Store, host: InstanceHost, project: string;
-const namedTask = (name: string, script = name) => ({name, schedule: {at: '2099-01-01T00:00:00Z'}, run: {script}});
+const namedTask = (name: string, command = name) => ({name, schedule: {at: '2099-01-01T00:00:00Z'}, execution: {command}});
 async function graph(document: string, variables?: Record<string, unknown>) {
   return JSON.parse((await hostGraphQL(host, dir, 'mutate', {document, variables})).text);
 }
@@ -38,7 +38,7 @@ describe('GraphQL individual automation edits', () => {
     writeFileSync(file, readFileSync(file, 'utf8').replace(/\n---(?=\n)/, `\nautomations:
   retired:
     schedule: {cron: '0 9 * * *', timezone: UTC}
-    run: {model: RETIRED_GPT_MODEL, prompt: "#artifact/2026-10-08-instructions"} # preserve unavailable choice
+    run: {model: RETIRED_GPT_MODEL, prompt: "2026-10-08-instructions"} # preserve unavailable choice
     enabled: true
   broken: {invalid: true}
 ---`));
@@ -48,7 +48,7 @@ describe('GraphQL individual automation edits', () => {
     const result = await graph(`mutation($input: ${inputType}!) { ${field} { ${selection} } }`, {input: {automations: {patch: [{name: 'retired', enabled: false, timeout: 'PT2M', schedule: {timezone: null}}]}}});
     expect(result.errors).toBeUndefined();
     const jobs = savedJobs(file, kind)!;
-    expect(jobs.retired).toEqual({schedule: {cron: '0 9 * * *'}, run: {model: 'RETIRED_GPT_MODEL', prompt: '#artifact/2026-10-08-instructions'}, enabled: false, timeout: 'PT2M'});
+    expect(jobs.retired).toEqual({schedule: {cron: '0 9 * * *'}, run: {model: 'RETIRED_GPT_MODEL', prompt: '2026-10-08-instructions'}, enabled: false, timeout: 'PT2M'});
     expect(jobs.broken).toEqual({invalid: true});
     expect(readFileSync(file, 'utf8')).toContain('# preserve unavailable choice');
   });
@@ -59,10 +59,10 @@ describe('GraphQL individual automation edits', () => {
     writeFileSync(file, readFileSync(file, 'utf8').replace(/\n---(?=\n)/, `\nautomations:
   retired:
     schedule: {at: '2099-01-01T00:00:00Z'}
-    run: {model: RETIRED_GPT_MODEL, prompt: "#artifact/2026-10-08-instructions"}
+    run: {model: RETIRED_GPT_MODEL, prompt: "2026-10-08-instructions"}
 ---`));
     const result = await graph(`mutation {
-      updateInstance(input: {automations: {patch: [{name: "retired", run: {model: null, prompt: null, script: "echo"}}]}}) { instance { id } }
+      updateInstance(input: {automations: {patch: [{name: "retired", execution: {model: null, instructionArtifact: null, command: "echo"}}]}}) { instance { id } }
     }`);
     expect(result.errors).toBeUndefined();
     expect(savedJobs(file, 'instance')!.retired).toEqual({schedule: {at: '2099-01-01T00:00:00Z'}, run: {script: 'echo'}});
@@ -74,14 +74,14 @@ describe('GraphQL individual automation edits', () => {
   broken: {invalid: true} # keep
   retired:
     schedule: {at: '2099-01-01T00:00:00Z'}
-    run: {model: RETIRED_GPT_MODEL, prompt: "#artifact/2026-10-08-instructions"}
+    run: {model: RETIRED_GPT_MODEL, prompt: "2026-10-08-instructions"}
   remove_me: {invalid: true}
 ---`));
     const field = kind === 'project' ? `updateProject(id: "${project}", input: $input)` : 'updateInstance(input: $input)';
     const selection = kind === 'project' ? 'project { id }' : 'instance { id }';
     const inputType = kind === 'project' ? 'UpdateProjectInput' : 'UpdateInstanceInput';
     const result = await graph(`mutation($input: ${inputType}!) { ${field} { ${selection} } }`, {input: {automations: {
-      upsert: [{name: 'new_model_job', schedule: {at: '2099-01-01T00:00:00Z'}, run: {model: 'CODEX_GPT_6_1_SOL', prompt: {create: {name: 'Digest prompt', description: 'Instructions', body: 'Write a digest.'}}}}], remove: ['remove_me'],
+      upsert: [{name: 'new_model_job', schedule: {at: '2099-01-01T00:00:00Z'}, execution: {model: 'CODEX_GPT_6_1_SOL', instructionArtifact: {create: {name: 'Digest prompt', description: 'Instructions', body: 'Write a digest.'}}}}], remove: ['remove_me'],
     }}});
     expect(result.errors).toBeUndefined();
     const automations = savedJobs(file, kind)!;
@@ -103,9 +103,12 @@ describe('GraphQL individual automation edits', () => {
     {automations: {patch: [{name: 'x', enabled: false}], upsert: [namedTask('x')]}},
     {automations: {patch: [{name: 'x', enabled: false}], remove: ['x']}},
     {automations: {patch: [{name: 'x', schedule: null}]}},
-    {automations: {patch: [{name: 'x', run: null}]}},
+    {automations: {patch: [{name: 'x', execution: null}]}},
+    {automations: {patch: [{name: 'x', execution: {command: 'echo', script: null}}]}},
+    {automations: {patch: [{name: 'x', execution: {instructionArtifact: null, prompt: null}}]}},
+    {automations: {patch: [{name: 'x', execution: {}, run: null}]}},
     {automations: {patch: [{name: 'x', schedule: {cron: 'bad'}}]}},
-    {automations: {upsert: [{name: 'invalid', schedule: {cron: 'bad'}, run: {script: 'echo'}}]}},
+    {automations: {upsert: [{name: 'invalid', schedule: {cron: 'bad'}, execution: {command: 'echo'}}]}},
   ])('validates every input before any mutation in the document runs (%j)', async input => {
     const original = readFileSync(join(dir, 'aside.md'), 'utf8');
     const result = await graph(`mutation($input: UpdateProjectInput!) {
@@ -121,7 +124,7 @@ describe('GraphQL individual automation edits', () => {
     const original = readFileSync(join(dir, 'aside.md'), 'utf8');
     const result = await graph(`mutation {
       first: updateInstance(input: {body: "Must not save."}) { error }
-      second: updateProject(id: "${project}", input: {automations: {upsert: [{name: "new", schedule: {at: "2099-01-01T00:00:00Z"}, run: {model: "CLAUDE_SONNET", prompt: {create: {name: "Prompt", description: "Instructions", body: "Write"}}}}]}}) { error }
+      second: updateProject(id: "${project}", input: {automations: {upsert: [{name: "new", schedule: {at: "2099-01-01T00:00:00Z"}, execution: {model: "CLAUDE_SONNET", instructionArtifact: {create: {name: "Prompt", description: "Instructions", body: "Write"}}}}]}}) { error }
     }`);
     expect(result.errors).toBeDefined();
     expect(result.errors[0].message).toContain('CLAUDE_SONNET');
@@ -133,7 +136,7 @@ describe('GraphQL individual automation edits', () => {
     const original = readFileSync(join(dir, 'aside.md'), 'utf8');
     const result = await graph(`mutation {
       first: updateInstance(input: {body: "Must not save."}) { error }
-      second: updateProject(id: "${project}", input: {automations: {patch: [{name: "retired", run: {model: "CLAUDE_SONNET"}}]}}) { error }
+      second: updateProject(id: "${project}", input: {automations: {patch: [{name: "retired", execution: {model: "CLAUDE_SONNET"}}]}}) { error }
     }`);
     expect(result.errors).toBeDefined();
     expect(result.errors[0].message).toContain('CLAUDE_SONNET');
@@ -147,7 +150,7 @@ describe('GraphQL individual automation edits', () => {
     const result = await graph(`mutation($input: UpdateInstanceInput!) {
       first: updateInstance(input: {body: "Must not save."}) { error }
       second: updateInstance(input: $input) { error }
-    }`, {input: {automations: {patch: [{name: 'retired', run: {model: 'RETIRED_GPT_MODEL'}}]}}});
+    }`, {input: {automations: {patch: [{name: 'retired', execution: {model: 'RETIRED_GPT_MODEL'}}]}}});
     expect(result.errors[0].message).toContain('not selectable');
     expect(result.extensions.mutations).toEqual([]);
     expect(readFileSync(join(dir, 'aside.md'), 'utf8')).toBe(original);

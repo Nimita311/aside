@@ -30,10 +30,10 @@ export function withoutCode(markdown: string): string {
   const lines = htmlMasked.split('\n').map(line => {
     const start = offset;
     offset += line.length + 1;
-    const quotePrefix = line.match(/^(?: {0,3}>[ \t]?)+/)?.[0] ?? '';
-    const quote = (quotePrefix.match(/>/g) ?? []).length;
-    const unquoted = line.slice(quotePrefix.length);
-    const listPrefix = unquoted.match(/^ {0,3}(?:[-+*]|\d+[.)])[ \t]+/)?.[0] ?? '';
+    const prefix = quotePrefix.exec(line)![0];
+    const quote = (prefix.match(/>/g) ?? []).length;
+    const unquoted = line.slice(prefix.length);
+    const listPrefix = listMarker.exec(unquoted)?.[0] ?? '';
     const leading = unquoted.match(/^ */)?.[0].length ?? 0;
     // New containers start their own inline blocks. An indented continuation
     // of an existing paragraph remains prose: indented code cannot interrupt it.
@@ -59,7 +59,9 @@ export function withoutCode(markdown: string): string {
       paragraph = false; boundaries.add(start); boundaries.add(offset);
       return blank(line);
     }
-    if (match) {
+    // Backticks in a backtick fence's info string make it ordinary inline
+    // Markdown, including a triple-backtick code span at the start of a line.
+    if (match && (match[1][0] !== '`' || !match[2].includes('`'))) {
       fence = { marker: match[1][0], length: match[1].length, quote, listIndent };
       paragraph = false; boundaries.add(start); boundaries.add(offset);
       return blank(line);
@@ -92,7 +94,8 @@ export function withoutCode(markdown: string): string {
 const labelCharacter = String.raw`\\[^\r\n]|[^\[\]\\\r\n]|\r?\n(?![ \t]*\r?\n)`;
 const labelPattern = String.raw`\[((?:${labelCharacter})*)\]`;
 const imageLabelPattern = String.raw`\[((?:${labelCharacter}|\[(?:${labelCharacter})*\])*)\]`;
-const rawHtmlAttributes = String.raw`(?:[^"'<>]|"[^"]*"|'[^']*')*`;
+export const rawHtmlAttributes = String.raw`(?:[^"'<>]|"[^"]*"|'[^']*')*`;
+export const htmlAttributes = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'\x60=<>]+)))?/g;
 const htmlSourceTags = new Set(['img', 'iframe', 'video', 'audio', 'source', 'track']);
 const destinationEntities: Readonly<Record<string, string>> = {
   amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', sol: '/', period: '.', colon: ':', quest: '?',
@@ -169,10 +172,52 @@ function referenceLabel(label: string): string {
   return label.trim().replace(/\s+/g, ' ').toLowerCase();
 }
 
-function referenceDefinitions(text: string): {definitions: Map<string, string>; prose: string} {
+export const blockHtmlStart = /^ {0,3}<\/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?=[\s/>]|$)/i;
+export const quotePrefix = /^(?: {0,3}>[ \t]?)*/;
+export const listMarker = /^ {0,3}(?:[-+*]|\d+[.)])[ \t]+/;
+const quoteDepth = (line: string) => (quotePrefix.exec(line)![0].match(/>/g) ?? []).length;
+
+// GFM splits table cells before parsing inline Markdown. Keep separators out of
+// bare URLs while retaining source offsets and pipes elsewhere in the document.
+function maskTableSeparators(text: string): string {
+  if (!text.includes('|')) return text;
+  const lines = text.split('\n');
+  const delimiter = /^\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?$/;
+  const separators = (row: string) => [...row.matchAll(/\|/g)].filter(match => !escapedAt(row, match.index));
+  const mask = (line: string) => line.replace(/\|/g, (pipe, index: number) => escapedAt(line, index) ? pipe : ' ');
+  for (let i = 1; i < lines.length; i++) {
+    const prefix = quotePrefix.exec(lines[i])![0];
+    const alignments = lines[i].slice(prefix.length).trim();
+    if (!/[:|]/.test(alignments) || !delimiter.test(alignments)) continue;
+    const headerPrefix = quotePrefix.exec(lines[i - 1])![0];
+    if (quoteDepth(headerPrefix) !== quoteDepth(prefix)) continue;
+    const header = lines[i - 1].slice(headerPrefix.length).replace(/^ {0,3}(?:[-+*]|\d+[.)])[ \t]+/, '').trim();
+    if (!header) continue;
+    const pipes = separators(header);
+    const columns = pipes.length + 1 - Number(pipes[0]?.index === 0) - Number(pipes.at(-1)?.index === header.length - 1);
+    if (columns !== alignments.replace(/^\||\|$/g, '').split('|').length) continue;
+    lines[i - 1] = mask(lines[i - 1]);
+    let row = i + 1;
+    for (; row < lines.length; row++) {
+      const line = lines[row];
+      const rowPrefix = quotePrefix.exec(line)![0];
+      if (quoteDepth(rowPrefix) !== quoteDepth(prefix)) break;
+      const content = line.slice(rowPrefix.length).trim();
+      if (!content || blockHtmlStart.test(content) || /^(?:#{1,6}(?:\s|$)|>|[-+*]\s|\d+[.)]\s)/.test(content)
+        || /^(?:(?:-\s*){3,}|(?:_\s*){3,}|(?:\*\s*){3,})$/.test(content)) break;
+      lines[row] = mask(line);
+    }
+    i = row - 1;
+  }
+  return lines.join('\n');
+}
+
+type CaptureDestination = (value: string, raw: string, index: number, literalUrl?: boolean) => void;
+
+function referenceDefinitions(text: string, capture?: CaptureDestination): {definitions: Map<string, string>; prose: string} {
   const definitions = new Map<string, string>();
   const definition = new RegExp(String.raw`^((?: {0,3}>[ \t]?)* {0,3}(?:(?:[-+*]|\d+[.)])[ \t]+)?)${labelPattern}:[ \t]*`, 'gm');
-  const title = /^(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))$/;
+  const title = /(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))[ \t]*(?=\r?$)/my;
   const parts: string[] = [];
   let position = 0;
   for (const match of text.matchAll(definition)) {
@@ -196,10 +241,26 @@ function referenceDefinitions(text: string): {definitions: Map<string, string>; 
     const destination = linkDestination(text, start);
     if (!destination || text[start] === ')' || text.slice(start, destination.end).includes('\n')) continue;
     const lineEnd = text.indexOf('\n', destination.end);
-    const end = lineEnd < 0 ? text.length : lineEnd;
-    const trailing = text.slice(destination.end, end).trim();
-    if (trailing && !title.test(trailing)) continue;
+    let end = lineEnd < 0 ? text.length : lineEnd;
+    const trailing = text.slice(destination.end, end);
+    let titleStart = destination.end + trailing.length - trailing.trimStart().length;
+    const nextLineTitle = !trailing.trim();
+    if (nextLineTitle && lineEnd >= 0) {
+      const nextLine = text.indexOf('\n', end + 1);
+      const stop = nextLine < 0 ? text.length : nextLine;
+      const next = text.slice(end + 1, stop);
+      if (quoteDepth(next) === quoteDepth(prefix)) titleStart = end + 1 + next.length - next.replace(quotePrefix, '').trimStart().length;
+    }
+    title.lastIndex = titleStart;
+    const parsedTitle = title.exec(text);
+    if (parsedTitle && parsedTitle[0].split('\n').slice(1).every(line =>
+      quoteDepth(line) === quoteDepth(prefix) && line.replace(quotePrefix, '').trim())) end = title.lastIndex;
+    else if (!nextLineTitle) continue;
     if (!definitions.has(label)) definitions.set(label, destination.value);
+    if (capture) {
+      const value = markdownDestination(destination.value);
+      if (value !== undefined) capture(value, destination.value, start + Number(text[start] === '<'));
+    }
     parts.push(text.slice(position, match.index), blank(text.slice(match.index, end)));
     position = end;
   }
@@ -207,10 +268,13 @@ function referenceDefinitions(text: string): {definitions: Map<string, string>; 
   return {definitions, prose: parts.join('')};
 }
 
+const destinationEntity = /&(?:#(x[\da-f]+|\d+);?|([a-z]+);)/gi;
+const escapedPunctuation = /\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g;
+
 function decodeDestination(value: string): string | undefined {
   // The renderer keeps an entity-encoded hash literal, even inside a link.
   if (/&#(?:0*35(?!\d)|x0*23(?![\da-f]));?|&num;/i.test(value)) return;
-  return value.replace(/&(?:#(x[\da-f]+|\d+);?|([a-z]+);)/gi, (whole, numeric: string | undefined, name: string | undefined) => {
+  return value.replace(destinationEntity, (whole, numeric: string | undefined, name: string | undefined) => {
     if (numeric === undefined) {
       const entity = name!.toLowerCase();
       return Object.hasOwn(destinationEntities, entity) ? destinationEntities[entity] : whole;
@@ -220,43 +284,76 @@ function decodeDestination(value: string): string | undefined {
   });
 }
 
+// Return an explicit destination's original query/fragment, including its
+// delimiter. Ignore hashes inside numeric character references in the path.
+const viewDelimiter = new RegExp(`${destinationEntity.source}|[?#]`, 'gi');
+export function rawDestinationView(raw: string): string {
+  // Markdown unescapes punctuation before decoding entities. Retain the
+  // offsets of removed backslashes so the slice keeps the original spelling.
+  const escapes: number[] = [];
+  const text = raw.replace(escapedPunctuation, (_pair, char: string, index: number) => {
+    escapes.push(index - escapes.length);
+    return char;
+  });
+  for (const match of text.matchAll(viewDelimiter)) {
+    const value = decodeDestination(match[0]);
+    if (value === '?' || value === '#') {
+      const before = escapes.filter(index => index < match.index).length;
+      return raw.slice(match.index + before);
+    }
+  }
+  return '';
+}
+
 function markdownDestination(value: string): string | undefined {
   return value.startsWith('\\#') ? undefined : decodeDestination(unescapeMarkdown(value));
 }
 
-function htmlDestination(tag: string, attribute: string): string | undefined {
-  const attributes = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'\x60=<>]+)))?/g;
-  for (const [, name, quoted, singleQuoted, unquoted] of tag.matchAll(attributes)) {
+function htmlDestination(tag: string, attribute: string, offset: number, capture?: CaptureDestination): string | undefined {
+  for (const match of tag.matchAll(htmlAttributes)) {
+    const [attributeText, name, quoted, singleQuoted, unquoted] = match;
     if (name.toLowerCase() !== attribute) continue;
-    return decodeDestination((quoted ?? singleQuoted ?? unquoted ?? '').trim());
+    const raw = quoted ?? singleQuoted ?? unquoted ?? '';
+    const value = decodeDestination(raw.trim());
+    if (value !== undefined && capture) {
+      const closingQuote = Number(quoted !== undefined || singleQuoted !== undefined);
+      const start = offset + match.index + attributeText.length - closingQuote - raw.length;
+      capture(value, raw.trim(), start + raw.length - raw.trimStart().length);
+    }
+    return value;
   }
 }
 
-// Explicit destinations and remaining prose share code and label masking.
-// Keep positions stable for callers scanning bare handles.
-export function markdownReferenceText(markdown: string): { destinations: string[]; prose: string } {
-  const {definitions, prose} = referenceDefinitions(referenceProse(markdown));
+// Keep positions stable while masking code, comments and Markdown links. The
+// region parser needs real HTML tags, while bare URL scanning excludes them.
+function scanMarkdown(markdown: string, keepHtml: boolean, capture?: CaptureDestination) {
+  const {definitions, prose} = referenceDefinitions(maskTableSeparators(referenceProse(markdown)), capture);
   const destinations: string[] = [];
   const parts: string[] = [];
   let position = 0, htmlAnchor = false, hidden: string | undefined;
-  const syntax = new RegExp(String.raw`!${imageLabelPattern}|${labelPattern}|<(\/?)([a-z][\w:-]*)(?=[\s/>])${rawHtmlAttributes}>`, 'gi');
+  const syntax = new RegExp(String.raw`!${imageLabelPattern}|${labelPattern}|<(aside:/[^\s<>]*)>|<(\/?)([a-z][\w:-]*)(?=[\s/>])${rawHtmlAttributes}>`, 'gi');
   const consecutiveLabel = new RegExp(labelPattern, 'y');
   const linkEnd = /\s*(?:(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))\s*)?\)/y;
-  const append = (index: number, stop: number) => {
+  const append = (index: number, stop: number, html = false) => {
     const text = prose.slice(position, index);
-    parts.push(htmlAnchor || hidden ? blank(text) : text, blank(prose.slice(index, stop)));
+    const token = prose.slice(index, stop);
+    parts.push(htmlAnchor || hidden ? blank(text) : text, html && keepHtml && !hidden ? token : blank(token));
     position = stop;
     syntax.lastIndex = stop;
   };
   const inlineDestination = (labelEnd: number): number | undefined => {
     if (prose[labelEnd] !== '(') return;
     const padding = /^\s*/.exec(prose.slice(labelEnd + 1))![0].length;
-    const destination = linkDestination(prose, labelEnd + 1 + padding);
+    const start = labelEnd + 1 + padding;
+    const destination = linkDestination(prose, start);
     if (!destination) return;
     linkEnd.lastIndex = destination.end;
     if (!linkEnd.test(prose)) return;
     const value = markdownDestination(destination.value);
-    if (value !== undefined) destinations.push(value);
+    if (value !== undefined) {
+      destinations.push(value);
+      capture?.(value, destination.value, start + Number(prose[start] === '<'));
+    }
     return linkEnd.lastIndex;
   };
   const appendLink = (index: number, stop: number, image: boolean) => {
@@ -271,10 +368,18 @@ export function markdownReferenceText(markdown: string): { destinations: string[
   while ((match = syntax.exec(prose))) {
     if (escapedAt(prose, match.index)) continue;
     const end = syntax.lastIndex;
-    const [, imageLabel, linkLabel, closing, tag] = match;
+    const [, imageLabel, linkLabel, asideUrl, closing, tag] = match;
+    if (asideUrl !== undefined) {
+      if (!hidden && !htmlAnchor) {
+        destinations.push(asideUrl);
+        capture?.(asideUrl, asideUrl, match.index + 1, true);
+      }
+      append(match.index, end);
+      continue;
+    }
     if (tag !== undefined) {
       const name = tag.toLowerCase();
-      append(match.index, end);
+      append(match.index, end, true);
       if (hidden) {
         if (closing && name === hidden) hidden = undefined;
         continue;
@@ -286,15 +391,17 @@ export function markdownReferenceText(markdown: string): { destinations: string[
       if (name === 'a' || htmlSourceTags.has(name)) {
         const attributes = match[0].slice(name.length + 1);
         const attribute = name === 'a' ? 'href' : 'src';
-        const destination = htmlDestination(attributes, attribute);
+        const offset = match.index + name.length + 1;
+        const destination = htmlDestination(attributes, attribute, offset, capture);
         if (destination) destinations.push(destination);
         if (name === 'a') htmlAnchor = true;
         if (name === 'video') {
-          const poster = htmlDestination(attributes, 'poster');
+          const poster = htmlDestination(attributes, 'poster', offset, capture);
           if (poster) destinations.push(poster);
         }
       }
-      if (['iframe', 'script', 'style', 'pre', 'code'].includes(name)) hidden = name;
+      if (['iframe', 'script', 'style', 'pre', 'code'].includes(name)
+        || keepHtml && ['title', 'textarea', 'xmp', 'noembed', 'noframes'].includes(name)) hidden = name;
       continue;
     }
     if (hidden || htmlAnchor) continue;
@@ -314,19 +421,28 @@ export function markdownReferenceText(markdown: string): { destinations: string[
   }
   const remaining = prose.slice(position);
   parts.push(htmlAnchor || hidden ? blank(remaining) : remaining);
-  return { destinations, prose: maskUriTokens(parts.join('')) };
+  return { destinations, prose: parts.join('') };
 }
 
-// Hashes embedded in ordinary URI tokens are destinations/fragments, not
-// bare record mentions, including query strings such as ?target=#action/id.
+export function markdownReferenceText(markdown: string, capture?: CaptureDestination): { destinations: string[]; prose: string } {
+  const {destinations, prose} = scanMarkdown(markdown, false, capture);
+  return {destinations, prose: maskUriTokens(prose)};
+}
+
+export function markdownRegionText(markdown: string): string {
+  return scanMarkdown(markdown, true).prose;
+}
+
+// Ordinary URI tokens can contain apparent mentions in their path or query.
+// Only standalone Aside tokens are authored internal references.
 export function maskUriTokens(text: string): string {
-  return text.replace(/(^|[\s(<{"'\[])([a-z][a-z0-9+.-]*:[^\s<>]+)/gi,
-    (_match, boundary: string, token: string) => boundary + ' '.repeat(token.length));
+  return text.replace(/(^|[\s(<{"'*_~\[])([a-z][a-z0-9+.-]*:[^\s<>]+)/gi,
+    (_match, boundary: string, token: string) => boundary + (/^aside:\//i.test(token) ? token : ' '.repeat(token.length)));
 }
 
 // Markdown's backslash escapes for ASCII punctuation, read as the character.
 export function unescapeMarkdown(text: string): string {
-  return text.replace(/\\([!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~])/g, '$1');
+  return text.replace(escapedPunctuation, '$1');
 }
 
 function withoutInlineCode(text: string, blank: (text: string) => string): string {

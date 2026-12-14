@@ -1,5 +1,5 @@
 import type { StoreView as Store, HotSet, PendingUpdate } from '../../cli/src/core/data-snapshot';
-import { daemonRequest, DaemonRequestError, loadDaemonInstance, queryDaemonInstance, type AvailableInstance } from './backend';
+import { daemonRequest, DaemonRequestError, inspectResource, loadDaemonInstance, queryDaemonInstance, type AvailableInstance } from './backend';
 import { createIframeQueryBridge, artifactBlob } from './iframe-bridge';
 import { artifactResourcePath } from './iframe-resource';
 import { InstanceChooser } from './instance-chooser';
@@ -12,13 +12,19 @@ import { startDisplayClock } from './clock';
 import { refreshDisplay, preserveDisplayPosition, preserveReadingPosition, setDisplayContext, cancelDisplayMotion, bindDisplay, setDisplayText } from './display';
 import { renderDiagrams } from './diagrams';
 import { webpageSource, webpageSources } from './webpage';
+import { regionSource, regionTargets } from './regions';
 import { MINUTE_MS } from '../../cli/src/core/system-config';
-import { entryWeek, weekFilePath, toStampStr, entryReferences, entityKey, assetDisplayName, assetMediaKind, looksBinary, type EntityRef, type Entry } from '../lib/types';
+import { entryWeek, weekFilePath, toStampStr, entryReferences, entityKey, assetDisplayName, assetMediaKind, looksBinary, safeDecode, type EntityRef, type Entry } from '../lib/types';
+import { sectionTarget, jumpToSection } from './markdown';
 import { isModifiedClick, renderEntry, renderDateMarker, formatStamp, renderProjectSummary, renderActionSummary, renderInstanceSummary, renderProjectDetail, renderActionDetail, renderInstanceDetail, renderEntryDetail, renderAssetDetail, renderArtifactDetail, readerDetails, applyRefStatus, RenderOptions, TimeFormat, type AssetContent } from './render';
 import { artifactAttachmentRelativePath, artifactContentFilename, parseArtifactHandle, type ArtifactReference } from '../../cli/src/core/artifact-reference';
 import { buildProjectHierarchy } from './hierarchy';
 import { actionMarks, projectMarks, actionStatusPills, projectPills, type OpenActionGroups } from './instance';
 import { buildRoute, parseRoute, instanceUrl, readInstanceLocation, ViewState, DocRef } from './route';
+import { encodePath } from '../lib/io';
+import { formatResourceUrl, type ResourceTarget, type ResourceUrl } from '../../cli/src/core/resource-url';
+import { entityResourceTarget, resourceName, resourceRoute } from './resource-navigation';
+import { renderInspection } from './resource-inspection';
 import { dateTimeAttribute, localDateStamp, type DateReference } from './date-reference';
 import { snapshotFlow, animateFlow, animateEntryArrival, setSlideMs } from './flip';
 import { REDUCED_MOTION, mountLatch, updateLatch, updateLatchNow, currentFlowDate, suppressLatch, resetLatchMarkers, addLatchMarker } from './latch';
@@ -149,6 +155,7 @@ function sameDoc(a: DocRef | null, b: DocRef | null): boolean {
   if (!a || !b || a.kind !== b.kind) return false;
   if (a.kind === 'asset' && b.kind === 'asset') return a.path === b.path;
   if (a.kind === 'artifact' && b.kind === 'artifact') return a.id === b.id && a.filename === b.filename;
+  if (a.kind === 'resource' && b.kind === 'resource') return formatResourceUrl({ target: a.target }) === formatResourceUrl({ target: b.target });
   return true;
 }
 
@@ -211,6 +218,25 @@ function refreshTimeDisplay(): void {
   void refreshPlanningWindow();
 }
 
+function localResourceAuthority(selection = state.instance): string | undefined {
+  if (selection && (selection.address ?? state.instanceId) === selection.id && !selection.worktree?.linked) return selection.id;
+}
+
+function isQualifiedHere(instance: string, selection = state.instance): boolean {
+  return localResourceAuthority(selection) === instance;
+}
+
+function navigateResource(reference: ResourceUrl): void {
+  const address = reference.instance && !isQualifiedHere(reference.instance) ? reference.instance : state.instanceId;
+  if (address) navigateAddress(instanceUrl(address, resourceRoute(reference)));
+}
+
+function navigateAddress(url: string): void {
+  stampPanel();
+  history.pushState(null, '', url);
+  void handleLocationChange(new Event('popstate'));
+}
+
 function getRenderOpts(): RenderOptions {
   const nowDate = new Date();
   const now = toStampStr(nowDate);
@@ -230,6 +256,17 @@ function getRenderOpts(): RenderOptions {
     activeFilter: filter,
     allowedLinkSchemes: store?.getInstance()?.manifest.config?.webapp?.allowedLinkSchemes,
     onAssetClick: openAsset,
+    onSectionClick: href => {
+      // A reader opened over the timeline can have a different URL. Only
+      // update the fragment when the route already identifies this body.
+      const url = new URL(href, window.location.href);
+      const current = new URL(window.location.href);
+      const route = readInstanceLocation(url.pathname + url.search).route;
+      if (url.pathname !== current.pathname || buildRoute(parseRoute(route)) !== locationRoute() || url.hash === current.hash) return;
+      current.hash = url.hash;
+      stampPanel();
+      history.pushState({ ...history.state, panel: undefined }, '', current);
+    },
     assetFileUrl: path => store?.assetUrl(path) ?? null,
     onWebpageReady: frame => {
       if (!instance || !store) return;
@@ -251,6 +288,21 @@ function getRenderOpts(): RenderOptions {
         },
       });
     },
+    sameResourceInstance: id => isQualifiedHere(id, instance),
+    resolveRegionSource: target => store ? regionSource(store, target) : undefined,
+    resourceHref: reference => {
+      const address = reference.instance ?? instance?.alias ?? instanceId;
+      return address ? instanceUrl(address, resourceRoute(reference)) : '/';
+    },
+    resourceFileUrl: ({ instance: address, target }) => {
+      if (!address) return null;
+      const base = `/-/api/instances/${encodeURIComponent(address)}`;
+      if (target.kind === 'artifact') {
+        return `${base}/attachment?${new URLSearchParams({ url: formatResourceUrl({ target }) })}`;
+      }
+      return target.kind === 'asset' ? `${base}/files/${encodePath(target.path)}` : null;
+    },
+    onResourceClick: navigateResource,
     onArtifactClick: openArtifact,
     resolveArtifactName: id => store?.getArtifactDisplayName(id) ?? id,
     resolveArtifact: id => store?.getCachedArtifact(id),
@@ -655,6 +707,7 @@ function documentLabel(doc: DocRef | null): string | null {
     const name = state.store?.getArtifactDisplayName(doc.id) ?? doc.id;
     return doc.filename ? `${doc.filename} · ${name}` : name;
   }
+  if (doc?.kind === 'resource') return resourceName(doc.target);
   return doc?.kind === 'asset' ? doc.path.split('/').at(-1) ?? doc.path : null;
 }
 
@@ -1174,6 +1227,7 @@ async function connectToInstance(instanceId: string, selection?: AvailableInstan
     }
     appliedRoute = canonical;
     const nav = selection ? null : history.state as NavState | null;
+    let section = '';
     if (view.jump) {
       const applying = applyView({ ...view, doc: null }, { push: false, forceFlow: true, userInitiated });
       const navigation = navigationGeneration;
@@ -1183,7 +1237,11 @@ async function connectToInstance(instanceId: string, selection?: AvailableInstan
       // reveals those cards; only an already open timeline scrolls to a jump.
       await jumpToEntry(view.jump, false, null, 'center', userInitiated, 0);
     } else if (view.date || view.filter || view.doc || view.search || view.source || view.range || view.order) {
-      await applyView(view, { push: false, forceFlow: true, anchor: nav?.anchor, panel: nav?.panel, userInitiated, jumpDuration: 0 });
+      const applying = applyView(view, { push: false, forceFlow: true, anchor: nav?.anchor, panel: nav?.panel, userInitiated, jumpDuration: 0 });
+      const interaction = contextInteraction;
+      if (await applying && interaction === contextInteraction && (view.doc || view.filter?.type === 'entry')) {
+        section = window.location.hash;
+      }
     } else {
       await renderFlow(nav?.anchor, true, userInitiated);
     }
@@ -1191,6 +1249,9 @@ async function connectToInstance(instanceId: string, selection?: AvailableInstan
     cancelLoading(); startupNotice?.remove();
     opening?.finish();
     if (chooser) chooser.hidden = true;
+    // The startup overlay hides the reader. Only a visible heading can take
+    // focus and scroll, even when its Markdown finished rendering earlier.
+    if (section) revealSection(section);
     let initialAnchor: FlowAnchor | null = null;
     if (scroller) {
       scroller.hidden = !!state.doc;
@@ -1228,7 +1289,7 @@ async function connectToInstance(instanceId: string, selection?: AvailableInstan
     });
     // History indexing starts after the visible timeline is ready.
     void store.warmSearch();
-    if (!state.filter) void showSidePanel();
+    if (!state.filter && !view.doc) void showSidePanel();
     history.replaceState({ ...nav, anchor: initialAnchor, engaged: nav?.engaged ?? null, returnFlow: state.doc ? returnFlow : null } satisfies NavState, '');
     if (pendingControlRoute !== null) {
       const route = pendingControlRoute;
@@ -1385,13 +1446,13 @@ function timelineSelection() {
   const store = state.store, key = calendarKey(), context = structuredClone(timelineContext());
   const address = state.instance?.alias ?? state.instanceId;
   if (!store || !key || !address) throw new Error('The timeline is not available.');
-  return { store, key, context, address };
+  return { store, key, context, address, localAuthority: localResourceAuthority() };
 }
 
 // A count over that selection, optionally narrowed to one inspected period.
-function timelineCounts({ store, context, address }: ReturnType<typeof timelineSelection>, definition: SourceDefinition | undefined, additionalRange?: TimestampRange): CalendarCounts {
+function timelineCounts({ store, context, address, localAuthority }: ReturnType<typeof timelineSelection>, definition: SourceDefinition | undefined, additionalRange?: TimestampRange): CalendarCounts {
   const range = context.range && { start: localDateStamp(context.range.start), end: localDateStamp(context.range.end) };
-  return createCalendarCounts({ store, definition, filter: context.filter, search: context.search, range, additionalRange, order: context.order,
+  return createCalendarCounts({ store, definition, localAuthority, filter: context.filter, search: context.search, range, additionalRange, order: context.order,
     query: (request, signal) => queryDaemonInstance(address, request, signal) });
 }
 
@@ -1818,7 +1879,8 @@ async function doLoadWeeks(count: number, userInitiated = false) {
           const opts = getRenderOpts();
           const searchDescriptions = state.search && (!descriptions || retrying)
             ? new Map(store.getNoteIndex().map(item => [item.id, item.description])) : descriptions;
-          const visible = entries.filter(entry => (!state.filter || entryReferences(entry, state.filter))
+          const localAuthority = localResourceAuthority();
+          const visible = entries.filter(entry => (!state.filter || entryReferences(entry, state.filter, localAuthority))
             && matchesFlowSearch(entry, state.search, searchDescriptions?.get(entry.meta.created)) && withinTimestampRange(entry.meta.created, localRange()));
           appendFlowEntries(visible, host, opts, !retrying);
           const diagnostic = store.diagnosticsFor(weekFilePath(monday));
@@ -2197,7 +2259,7 @@ async function jumpToEntry(
     if (origin === 'lookup') {
       // Global lookup opens its result directly. Preparing the broader flow
       // does not add a visit; the final entry jump below owns that history step.
-      const filter = state.filter && (state.filter.type === 'entry' || !entryReferences(entry, state.filter)) ? null : state.filter;
+      const filter = state.filter && (state.filter.type === 'entry' || !entryReferences(entry, state.filter, localResourceAuthority())) ? null : state.filter;
       const applying = applyView({ ...flowContext(), filter, search: excludedBySearch ? '' : state.search, range: excludedByRange ? undefined : state.range, doc: null }, { push: false, anchor: anchor ?? timeCursorAnchor(), userInitiated });
       request = navigationGeneration;
       await applying;
@@ -2267,7 +2329,7 @@ async function jumpToEntry(
   }
   // An entry detail page is not a flow context worth preserving — jumps always
   // leave it; project/action filters are kept when the target is inside them.
-  if (state.filter && (state.filter.type === 'entry' || !entryReferences(entry, state.filter))) {
+  if (state.filter && (state.filter.type === 'entry' || !entryReferences(entry, state.filter, localResourceAuthority()))) {
     state.filter = null;
     updateFilterPill();
     syncNavigationSidebar();
@@ -2279,12 +2341,18 @@ async function jumpToEntry(
   // The kept filter rides along in the route so the URL restores this view.
   if (push) setRoute({ ...flowContext(), doc: null, jump: id });
 
+  const reveal = () => {
+    const card = document.querySelector<HTMLElement>(`#flow [data-entry-id="${CSS.escape(id)}"]`);
+    if (!card) return;
+    const heading = !push && sectionTarget(card, location.hash);
+    if (heading) jumpToSection(heading);
+    else flashJump(card, block, duration ?? jumpDuration());
+  };
   if (state.source) {
     const generation = flowGeneration;
     await loadQueryDownTo(id, () => current() && generation === flowGeneration, userInitiated);
     if (!current() || generation !== flowGeneration || queryFlow?.error || queryProblem) return;
-    const card = document.querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(id)}"]`);
-    if (card) flashJump(card, block, duration ?? jumpDuration());
+    reveal();
     return;
   }
   const weeks = currentViewWeeks;
@@ -2306,8 +2374,7 @@ async function jumpToEntry(
   const view = weekViews.get(entry.weekFile);
   if (view?.status() === 'failed') await view.load(true, userInitiated);
   if (!current() || generation !== flowGeneration) return;
-  const card = document.querySelector<HTMLElement>(`[data-entry-id="${CSS.escape(id)}"]`);
-  if (card) flashJump(card, block, duration ?? jumpDuration());
+  reveal();
 }
 
 // Load older weeks (latest-first) until an entry at-or-before the target
@@ -2437,8 +2504,14 @@ function currentHotSet(): HotSet {
   // A handle-only image can switch files when its artifact's content changes.
   for (const id of new Set(artifactImageIds('img[data-artifact-handle]'))) addEntity('artifact', id);
   for (const source of webpageSources(document)) if (source.artifactId) addEntity('artifact', source.artifactId);
+  const weeks = new Set(state.source ? queryFlow?.entries.map(entry => entry.weekFile) : currentViewWeeks.slice(0, state.loadedWeeks));
+  for (const target of regionTargets(document)) {
+    if (target.kind === 'entry') weeks.add(entryWeek(target.id));
+    if (target.kind === 'occurrence') addEntity('action', target.templateId);
+    if (target.kind === 'project' || target.kind === 'action' || target.kind === 'artifact') addEntity(target.kind, target.id);
+  }
   return {
-    weeks: state.source ? [...new Set(queryFlow?.entries.map(entry => entry.weekFile) ?? [])] : currentViewWeeks.slice(0, state.loadedWeeks),
+    weeks: [...weeks],
     entities,
     assets: [...assets],
   };
@@ -2467,6 +2540,12 @@ async function applyDataUpdate(update: PendingUpdate): Promise<void> {
   const recordPath = documentFilePath(doc ?? { kind: 'detail' }, ref);
   const attachmentPath = doc?.kind === 'asset' ? doc.path : doc?.kind === 'artifact' ? selectedArtifactPath(doc.id, doc.filename) : null;
   const contextRecordChanged = linkSchemesChanged || assets.has(recordPath) || !!attachmentPath && assets.has(attachmentPath) ||
+    regionTargets($('#side-panel-body')).some(target => {
+      if (target.kind === 'entry') return weeks.has(entryWeek(target.id));
+      if (target.kind === 'occurrence') return [...entities].some(key => key.startsWith('#action/'));
+      return (target.kind === 'project' || target.kind === 'action' || target.kind === 'artifact') &&
+        entities.has(entityKey(target.kind, target.id));
+    }) ||
     (doc?.kind === 'artifact' ? entities.has(entityKey('artifact', doc.id)) :
       ref?.type === 'entry' ? weeks.has(entryWeek(ref.id)) :
       ref ? entities.has(entityKey(ref.type, ref.type === 'action' ? actionSourceId(ref.id) : ref.id)) : !doc && indexesChanged) ||
@@ -2507,8 +2586,25 @@ async function applyDataUpdate(update: PendingUpdate): Promise<void> {
   datePicker.refresh({ invalidateCounts: activityChanged });
 }
 
-function openAsset(path: string) {
-  void inspectContext({ ref: null, doc: { kind: 'asset', path } });
+function revealSection(hash: string): void {
+  const heading = sectionTarget($('#side-panel-body'), hash);
+  if (!heading && hash.startsWith('#region/')) {
+    showActionFailure(`Region “${safeDecode(hash.slice('#region/'.length))}” is unavailable in this record.`);
+    return;
+  }
+  if (!heading || !contextPanel || contextDismissed) return;
+  if (!contextPanel.getState().open) contextPanel.open();
+  if (contextPanel.getState().mode === 'summary') contextPanel.setMode('expanded');
+  contextPanel.setView('content');
+  jumpToSection(heading);
+}
+
+async function openAsset(path: string, hash?: string) {
+  const target: ContextTarget = { ref: null, doc: { kind: 'asset', path } };
+  const opening = inspectContext(target);
+  const request = contextInteraction;
+  await opening;
+  if (hash && request === contextInteraction && sameContext(currentContext(), target)) revealSection(hash);
 }
 
 function openArtifact(id: string, filename?: string) {
@@ -2569,6 +2665,23 @@ function refreshPlanningWindow(): Promise<void> {
   return planningRefresh;
 }
 
+function copyContextUrl(selected: ContextTarget): (() => void) | undefined {
+  const instance = state.instance;
+  if (!instance || !isQualifiedHere(instance.id, instance) || selected.date) return;
+  const doc = selected.doc;
+  const target: ResourceTarget = doc?.kind === 'resource' ? doc.target
+    : doc && doc.kind !== 'detail' ? doc
+    : selected.ref ? entityResourceTarget(selected.ref) : { kind: 'instance' };
+  const url = formatResourceUrl({ target, instance: instance.id });
+  return () => {
+    void (async () => {
+      const current = await daemonRequest<AvailableInstance>(`instances/${encodeURIComponent(instance.id)}`);
+      if (current.path !== instance.path || !isQualifiedHere(current.id, current)) throw new Error('The qualified URL no longer identifies this checkout.');
+      await navigator.clipboard.writeText(url);
+    })().catch(error => showActionFailure(`Could not copy the URL. ${errorMessage(error)}`));
+  };
+}
+
 async function showSidePanel(panelView?: PanelView | null, userInitiated = false, restoreView = false, retainBody = true) {
   resumeDateCount = undefined;
   cancelTimelineDateCount();
@@ -2576,9 +2689,12 @@ async function showSidePanel(panelView?: PanelView | null, userInitiated = false
   const body = $('#side-panel-body');
   const store = state.store;
   if (!store) { closeSidePanel(); return; }
-  const opts = { ...getRenderOpts(), omitContextHeader: !!contextPanel };
   const selected = currentContext();
-  const ref = selected.ref;
+  let ref = selected.ref;
+  const route = buildRoute({ filter: selected.doc ? state.filter : ref,
+    doc: selected.doc ?? (ref?.type === 'entry' ? null : { kind: 'detail' }) });
+  const options = getRenderOpts();
+  const opts = { ...options, omitContextHeader: !!contextPanel, markdownHref: options.routeHref(route) };
 
   // An unfiltered flow whose source has no manifest has no instance to
   // summarize — no panel, no pill.
@@ -2603,7 +2719,8 @@ async function showSidePanel(panelView?: PanelView | null, userInitiated = false
   const stale = () => generation !== panelLoadGeneration || !sameRecord();
   const cancelLoading = body && !refreshing
     ? showDelayedLoading(body, selected.doc ? 'Loading document…' : 'Loading summary…', () => !stale()) : () => {};
-  let failurePath = documentFilePath(selected.doc ?? { kind: 'detail' }, ref);
+  const requestedResource = selected.doc?.kind === 'resource' ? selected.doc.target : undefined;
+  let failurePath = requestedResource ? formatResourceUrl({ target: requestedResource }) : documentFilePath(selected.doc ?? { kind: 'detail' }, ref);
 
   try {
     let detail: HTMLElement;
@@ -2611,7 +2728,7 @@ async function showSidePanel(panelView?: PanelView | null, userInitiated = false
     let planning: OpenActionGroups['planning'];
     const pages = refreshing && !restoreView ? renderedPanelScope?.planning?.pages ?? 1 : 1;
     let complete: HTMLElement | undefined;
-    const paths = new Set<string>([documentFilePath(selected.doc ?? { kind: 'detail' }, ref)]);
+    const paths = new Set<string>(requestedResource ? [] : [failurePath]);
     const retryFile = async (path: string) => {
       if (!sameRecord()) return;
       // Retry disables itself for the read, and a browser drops focus from a
@@ -2628,7 +2745,13 @@ async function showSidePanel(panelView?: PanelView | null, userInitiated = false
       media.replaceWith(fileDiagnosticNotice(store.diagnosticsFor(path)!, () => retryFile(path)));
       updateDiagnostics();
     };
-    if (selected.date) {
+    const inspection = requestedResource && state.instanceId
+      ? await inspectResource(state.instance?.alias ?? state.instanceId, requestedResource) : undefined;
+    if (inspection?.kind === 'occurrence') ref = { type: 'action', id: inspection.actionId };
+    if (inspection && inspection.kind !== 'occurrence') {
+      essentials = { kind: inspection.kind, name: inspection.name };
+      detail = renderInspection(inspection);
+    } else if (selected.date) {
       const date = selected.date;
       const display = (stamp: string, current: RenderOptions) => {
         const datetime = dateTimeAttribute(stamp);
@@ -2699,7 +2822,7 @@ async function showSidePanel(panelView?: PanelView | null, userInitiated = false
       } else {
         const entry = await resolveEntry(store, ref.id);
         if (!entry) throw new Error(`Entry ${ref.id} not found`);
-        essentials = { kind: 'entry', name: current => current.resolveName('entry', ref.id),
+        essentials = { kind: 'entry', name: current => current.resolveName('entry', entry.meta.created),
           counts: { projects: { total: new Set(entry.meta.projects ?? []).size }, actions: { total: new Set(entry.meta.actions ?? []).size } } };
         detail = renderEntryDetail(entry, opts, entryRelations(entry));
       }
@@ -2711,7 +2834,7 @@ async function showSidePanel(panelView?: PanelView | null, userInitiated = false
     if (retained && !(document.activeElement instanceof Element && document.activeElement.closest('[data-context-detail] > .detail-body'))) {
       retainedFocus = body ? holdPanelFocus(body) : null;
     }
-    detail = renderContextContent(detail, complete, retained, renderContextEssentials(essentials, opts));
+    detail = renderContextContent(detail, complete, retained, renderContextEssentials({ ...essentials, copyUrl: copyContextUrl(selected) }, opts));
     if (retained && detail === retained) refreshDisplay(detail, opts, 0);
     documentDetails = readerDetails(complete ?? detail);
     for (const path of paths) {
@@ -2726,7 +2849,7 @@ async function showSidePanel(panelView?: PanelView | null, userInitiated = false
       // Replacing even a retained iframe's ancestor reloads its browsing
       // context. Metadata-only refreshes return the still-mounted root.
       if (body.firstElementChild !== detail) body.replaceChildren(detail);
-      renderedPanelScope = { store, ref, doc: selected.doc, planning };
+      renderedPanelScope = { store, ref: selected.ref, doc: selected.doc, planning };
       syncContextWebpages();
       contextPanel?.layout();
       // Select a restored view before diagrams begin hydrating. Later user
@@ -2778,7 +2901,7 @@ async function showSidePanel(panelView?: PanelView | null, userInitiated = false
         body.replaceChildren(fileDiagnosticNotice(diagnostic, async () => {
           if (stale()) return;
           holdPanelFocus(body);
-          try { await retryReadableFile(store, failurePath); }
+          try { if (!requestedResource) await retryReadableFile(store, failurePath); }
           finally { if (!stale()) { await showSidePanel(undefined, true, false, false); updateDiagnostics(); } }
         }));
         renderedPanelScope = null;
@@ -2853,7 +2976,9 @@ function navigateToRoute(route: string) {
     pendingControlRoute = route;
     return;
   }
-  const view = parseRoute(route.replace(/^\/+/, ''));
+  const path = route.replace(/^\/+/, '');
+  if (path.includes('#')) return navigateAddress(urlFor(path));
+  const view = parseRoute(path);
   if (view.jump) {
     void (async () => {
       const store = state.store;
@@ -2911,12 +3036,24 @@ async function handleLocationChange(event?: Event) {
     updateFilterPill(); updateSourcePill(); updateFlowSearch(); syncNavigationSidebar();
     if (nav?.anchor) restoreFlowScroll(nav.anchor);
     if (nav?.panel !== undefined) await showSidePanel(nav.panel, false, true);
+    else if (next.filter?.type === 'entry' && window.location.hash) {
+      const entry = { ref: next.filter, doc: null };
+      if (contextDismissed || !sameContext(currentContext(), entry)) {
+        await inspectContext(entry, { routed: true });
+        if (request !== navigationGeneration || state.store !== store || !sameContext(currentContext(), entry)) return;
+      }
+      revealSection(window.location.hash);
+    }
     return;
   }
   // The destination's own last-seen anchor and panel state restore the view as
   // it was left; entries without them (hand-edited hashes, history from before
   // a reload) fall back to a top-of-panel, time-cursor render.
-  await applyView(next, { push: false, anchor: nav?.anchor, panel: nav?.panel });
+  const applying = applyView(next, { push: false, anchor: nav?.anchor, panel: nav?.panel });
+  const interaction = contextInteraction;
+  if (await applying && interaction === contextInteraction && !nav?.panel && (next.doc || next.filter?.type === 'entry')) {
+    revealSection(window.location.hash);
+  }
 }
 
 document.addEventListener('DOMContentLoaded', init);
